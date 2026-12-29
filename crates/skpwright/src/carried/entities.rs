@@ -8,6 +8,17 @@
 //! ([`Reader::entities`]). The builder asks an [`EntityConstants`] at each
 //! site, since it leaves out some entities of the lists.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
@@ -27,6 +38,8 @@ pub(crate) const FLAGS: u16 = 0x07D3;
 /// The row of the record `tag` of the entities of `kind`. The rows of one
 /// class differ by the list that holds the record alone; the first stands
 /// for all.
+// bound: only the records the callers take are named by the table, so a row exists.
+#[allow(clippy::panic)]
 fn row_of(kind: EntityKind, tag: u16) -> usize {
     static ROWS: LazyLock<Vec<(EntityKind, u16, usize)>> = LazyLock::new(|| {
         let mut rows: Vec<(EntityKind, u16, usize)> = Vec::new();
@@ -45,9 +58,11 @@ fn row_of(kind: EntityKind, tag: u16) -> usize {
 }
 
 /// What the writer emits in the record `tag` of an entity of `kind`.
+// bound: the callers name only tags whose written value is bytes.
+#[allow(clippy::panic)]
 pub(crate) fn usual(kind: EntityKind, tag: u16) -> &'static [u8] {
-    match ARCHIVE[row_of(kind, tag)].written {
-        Written::Bytes(b) => b,
+    match ARCHIVE.get(row_of(kind, tag)).map(|r| r.written) {
+        Some(Written::Bytes(b)) => b,
         _ => panic!("{tag:#06x} of {kind:?} has no one value"),
     }
 }
@@ -79,7 +94,7 @@ pub(crate) fn odd_record(found: &mut Odds, kind: EntityKind, ordinal: usize, r: 
         kind,
         tag: r.tag,
         ordinal,
-        at: r.off - 6,
+        at: r.record_at(),
         value: r.to_vec(),
         lost: false,
     });
@@ -123,7 +138,7 @@ pub(crate) fn odd_bits(
         kind,
         tag: FLAGS,
         ordinal,
-        at: flags.map_or(node.at, |r| r.off - 6),
+        at: flags.map_or(node.at, Rec::record_at),
         value: vec![bits],
         lost: false,
     });
@@ -135,12 +150,14 @@ impl Reader {
     pub(crate) fn entities(&mut self, container: Option<usize>, found: Odds) {
         for odd in found {
             let row = row_of(odd.kind, odd.tag);
-            let class = ARCHIVE[row].class;
+            let Some(rule) = ARCHIVE.get(row) else {
+                continue;
+            };
             if odd.lost {
-                self.lost_placement(odd.at, odd.value.len() + 6);
+                self.lost_placement(odd.at, odd.value.len().saturating_add(6));
                 continue;
             }
-            match (ARCHIVE[row].handling, u32::try_from(odd.ordinal)) {
+            match (rule.handling, u32::try_from(odd.ordinal)) {
                 (Handling::Carry, Ok(ordinal)) => {
                     let key = ConstKey {
                         table: TableId::Archive(row),
@@ -152,7 +169,7 @@ impl Reader {
                     };
                     self.keep(key, odd.at, &odd.value);
                 }
-                _ => self.report(class, odd.at, odd.value.len() + 6),
+                _ => self.report(rule.class, odd.at, odd.value.len().saturating_add(6)),
             }
         }
     }
@@ -214,11 +231,11 @@ fn within<'a, T>(
 impl Lists {
     pub(super) fn of(model: &RawModel) -> Lists {
         let (run_of_map, definition_of_map) = crate::archive_build::map_indexes(model);
-        let mut first = 0;
+        let mut first = 0usize;
         let first_row = (model.geometry.iter())
             .map(|run| {
                 let at = first;
-                first += run.placed.len();
+                first = first.saturating_add(run.placed.len());
                 at
             })
             .collect();
@@ -491,7 +508,7 @@ impl Lists {
             .map(|(k, x)| {
                 let row = match x.slot {
                     Some(slot) => self.row_of_slot.get(&slot).copied(),
-                    None => Some(first + k),
+                    None => Some(first.saturating_add(k)),
                 };
                 let name = row
                     .and_then(|i| model.instances.get(i)?.name.as_deref())

@@ -31,6 +31,17 @@
 //! ([`Carried::cut`], [`Model::carry`]). A material's hatch pattern counts
 //! as its own content, since its preview shows it.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 pub(crate) mod absent;
 pub(crate) mod constants;
 pub(crate) mod entities;
@@ -445,16 +456,16 @@ impl AsRead {
     /// `model` as read, or for a text are written other than read. A container's values are worked out again and not
     /// counted.
     pub(crate) fn lost(&self, model: &RawModel) -> usize {
-        let mut lost = 0;
+        let mut lost = 0usize;
         if !self.faces.is_empty() {
             let held: HashSet<u64> = FaceKeys::of(model).into_iter().flatten().collect();
-            lost += self.faces.keys().filter(|k| !held.contains(k)).count();
+            lost = lost.saturating_add(self.faces.keys().filter(|k| !held.contains(k)).count());
         }
         if !self.texts.is_empty() {
             let held: HashSet<u64> = model.texts.iter().map(text_print).collect();
-            lost += (self.texts.iter())
-                .filter(|(k, read)| !held.contains(k) && !self.written_alike(model, read))
-                .count();
+            let changed = (self.texts.iter())
+                .filter(|(k, read)| !held.contains(k) && !self.written_alike(model, read));
+            lost = lost.saturating_add(changed.count());
         }
         lost
     }
@@ -665,34 +676,45 @@ fn record_places(
 fn places(was: &[(usize, Print)], now: &[Print]) -> Vec<Option<usize>> {
     let mut out = vec![None; was.len()];
     let mut used = vec![false; now.len()];
-    for (k, &(i, print)) in was.iter().enumerate() {
+    for (slot, &(i, print)) in out.iter_mut().zip(was) {
         if now.get(i) != Some(&print) {
             break;
         }
-        out[k] = Some(i);
-        used[i] = true;
+        *slot = Some(i);
+        if let Some(taken) = used.get_mut(i) {
+            *taken = true;
+        }
     }
-    let last = was.last().map_or(0, |w| w.0 + 1);
-    for (k, &(i, print)) in was.iter().enumerate().rev() {
-        let at = (i + now.len()).checked_sub(last);
-        let Some(at) = at.filter(|&at| out[k].is_none() && !used[at] && now[at] == print) else {
+    let last = was.last().map_or(0, |w| w.0.saturating_add(1));
+    for (slot, &(i, print)) in out.iter_mut().zip(was).rev() {
+        let at = i.saturating_add(now.len()).checked_sub(last);
+        let Some(at) = at.filter(|&at| {
+            slot.is_none() && used.get(at) == Some(&false) && now.get(at) == Some(&print)
+        }) else {
             break;
         };
-        out[k] = Some(at);
-        used[at] = true;
+        *slot = Some(at);
+        if let Some(taken) = used.get_mut(at) {
+            *taken = true;
+        }
     }
     for (k, at) in in_order(was, now, &out, &used) {
-        out[k] = Some(at);
-        used[at] = true;
+        if let Some(slot) = out.get_mut(k) {
+            *slot = Some(at);
+        }
+        if let Some(taken) = used.get_mut(at) {
+            *taken = true;
+        }
     }
     // The places left, by fingerprint.
     let mut left: HashMap<u64, VecDeque<usize>> = HashMap::new();
-    for (at, print) in now.iter().enumerate().filter(|&(at, _)| !used[at]) {
+    let free = (now.iter().zip(&used).enumerate()).filter(|&(_, (_, &taken))| !taken);
+    for (at, (print, _)) in free {
         left.entry(print.0).or_default().push_back(at);
     }
-    for (k, &(_, print)) in was.iter().enumerate() {
-        if out[k].is_none() {
-            out[k] = left.get_mut(&print.0).and_then(VecDeque::pop_front);
+    for (slot, &(_, print)) in out.iter_mut().zip(was) {
+        if slot.is_none() {
+            *slot = left.get_mut(&print.0).and_then(VecDeque::pop_front);
         }
     }
     // A pair crosses another if an earlier value went further on, or a later
@@ -727,35 +749,51 @@ fn in_order(
     paired: &[Option<usize>],
     used: &[bool],
 ) -> Vec<(usize, usize)> {
-    let values: Vec<usize> = (0..was.len()).filter(|&k| paired[k].is_none()).collect();
-    let places: Vec<usize> = (0..now.len()).filter(|&at| !used[at]).collect();
-    let width = places.len() + 1;
-    let cells = (values.len() + 1).saturating_mul(width);
+    let values: Vec<usize> = (paired.iter().enumerate())
+        .filter_map(|(k, pair)| pair.is_none().then_some(k))
+        .collect();
+    let places: Vec<usize> = (used.iter().enumerate())
+        .filter_map(|(at, &taken)| (!taken).then_some(at))
+        .collect();
+    let width = places.len().saturating_add(1);
+    let cells = values.len().saturating_add(1).saturating_mul(width);
     if cells > 1 << 20 {
         return Vec::new();
     }
-    let same = |i: usize, j: usize| was[values[i]].1 == now[places[j]];
-    // `longest[i * width + j]`: of the values from `i` and places from `j`.
+    let print = |k: usize| was.get(k).map(|w| w.1);
+    // The cell of the values from `i` and places from `j`.
+    let cell = |i: usize, j: usize| i.saturating_mul(width).saturating_add(j);
+    // `longest[cell(i, j)]`, filled a row at a time from the last, which
+    // is of no value and stays zero, as the last column does.
     let mut longest = vec![0u32; cells];
-    for i in (0..values.len()).rev() {
-        for j in (0..places.len()).rev() {
-            longest[i * width + j] = if same(i, j) {
-                longest[(i + 1) * width + j + 1] + 1
+    let mut rows = longest.chunks_exact_mut(width).rev();
+    let mut below = rows.next();
+    for (row, &k) in rows.zip(values.iter().rev()) {
+        let Some(under) = below else { break };
+        let value = print(k);
+        let (mut right, mut diagonal) = (0, 0);
+        let filled = row.iter_mut().zip(under.iter()).zip(&places).rev();
+        for ((length, &down), &at) in filled {
+            *length = if value == now.get(at).copied() {
+                u32::saturating_add(diagonal, 1)
             } else {
-                longest[(i + 1) * width + j].max(longest[i * width + j + 1])
+                down.max(right)
             };
+            (right, diagonal) = (*length, down);
         }
+        below = Some(row);
     }
     let mut pairs = Vec::new();
-    let (mut i, mut j) = (0, 0);
-    while i < values.len() && j < places.len() {
-        if same(i, j) {
-            pairs.push((values[i], places[j]));
-            (i, j) = (i + 1, j + 1);
-        } else if longest[(i + 1) * width + j] >= longest[i * width + j + 1] {
-            i += 1;
+    let (mut i, mut j) = (0usize, 0usize);
+    while let (Some(&k), Some(&at)) = (values.get(i), places.get(j)) {
+        let (next_i, next_j) = (i.saturating_add(1), j.saturating_add(1));
+        if print(k) == now.get(at).copied() {
+            pairs.push((k, at));
+            (i, j) = (next_i, next_j);
+        } else if longest.get(cell(next_i, j)) >= longest.get(cell(i, next_j)) {
+            i = next_i;
         } else {
-            j += 1;
+            j = next_j;
         }
     }
     pairs
@@ -1099,7 +1137,9 @@ fn folder_identities(list: &[LayerFolder]) -> Vec<Print> {
             out.push(0);
             let below = walk(folders, out);
             let print = Print::of(&(name, hidden, hidden_on_new_pages, layers, below)).value();
-            out[at] = print;
+            if let Some(slot) = out.get_mut(at) {
+                *slot = print;
+            }
             here.push(print);
         }
         here
@@ -1921,7 +1961,7 @@ impl Unrecognized {
     /// child of its parent and in the order read. A record whose settings
     /// section `top` does not hold is left out; the number left out.
     pub(crate) fn place_records(&self, top: &mut Record) -> usize {
-        let mut lost = 0;
+        let mut lost = 0usize;
         for r in self.records.iter().filter(|r| !r.meta) {
             let parent = match r.section {
                 None => Some(&mut *top),
@@ -1929,7 +1969,7 @@ impl Unrecognized {
             };
             match parent.and_then(Record::children_mut) {
                 Some(kids) => kids.push(Record::leaf(r.tag, r.bytes.clone())),
-                None => lost += 1,
+                None => lost = lost.saturating_add(1),
             }
         }
         lost
@@ -1947,18 +1987,23 @@ impl Unrecognized {
         }
         // The top record is `u16 tag | u32 length | children` and is the
         // whole file as written.
-        let length = (meta.len() - 6 + added.len()) as u32;
+        let length = (meta.len().checked_sub(6))
+            .and_then(|n| n.checked_add(added.len()))
+            .and_then(|n| u32::try_from(n).ok());
+        let Some(length) = length else { return };
+        if let Some(field) = meta.get_mut(2..6) {
+            field.copy_from_slice(&length.to_le_bytes());
+        }
         meta.extend(added);
-        meta[2..6].copy_from_slice(&length.to_le_bytes());
     }
 
     /// Put the entries in `doc` last before `model.dat`, in the order read.
     /// One whose name the writer has used is left out; the number left out.
     pub(crate) fn place_entries(&self, doc: &mut crate::ArchiveDocument) -> usize {
-        let mut lost = 0;
+        let mut lost = 0usize;
         for (name, content) in &self.entries {
             if doc.entry(name).is_some() {
-                lost += 1;
+                lost = lost.saturating_add(1);
             } else {
                 doc.set_entry(name, content.to_vec());
             }
@@ -2947,7 +2992,10 @@ impl Carried {
                 if o != owner {
                     return Some(((o, i), kept));
                 }
-                let i = gone.binary_search(&i).err().map(|n| i - n)?;
+                let i = gone
+                    .binary_search(&i)
+                    .err()
+                    .and_then(|n| i.checked_sub(n))?;
                 (i < left).then_some(((o, i), kept))
             })
             .collect();
@@ -3014,8 +3062,8 @@ impl Carried {
         if let Some(at) = self.documented.iter().position(|n| n == old) {
             if shared {
                 self.documented.push(new.into());
-            } else {
-                self.documented[at] = new.into();
+            } else if let Some(name) = self.documented.get_mut(at) {
+                *name = new.into();
             }
         }
     }
@@ -3037,12 +3085,17 @@ impl Carried {
         // meant.
         let mut named = materials.iter().map(crate::edit::material_name);
         let shared = named.by_ref().filter(|n| *n == old).nth(1).is_some();
-        let folder = shared.then(|| {
+        let folder = if shared {
             let mut names = crate::archive_build::FolderNames::default();
-            crate::archive_build::document_folders(materials, layers, self, &mut names)
-                .0
-                .swap_remove(position)
-        });
+            let (folders, ..) =
+                crate::archive_build::document_folders(materials, layers, self, &mut names);
+            let Some(folder) = folders.into_iter().nth(position) else {
+                return;
+            };
+            Some(folder)
+        } else {
+            None
+        };
         for (path, owner) in Arc::make_mut(&mut self.slot_owners) {
             let within = |f: &String| {
                 let rest = path.strip_prefix("materials/");
@@ -3111,8 +3164,11 @@ impl Carried {
         if self.planes.0.contains_key(&print) {
             Arc::make_mut(&mut self.planes).follow(print, now);
         }
+        let Ok(loops) = u32::try_from(loops) else {
+            return;
+        };
         let field = OpaqueField::LoopConvex;
-        let held: Vec<u32> = (0..loops as u32)
+        let held: Vec<u32> = (0..loops)
             .filter(|&place| self.opaque.entities.contains_key(&(field, print, place)))
             .collect();
         if held.is_empty() && !self.as_read.faces.contains_key(&print) {
@@ -3161,7 +3217,7 @@ impl Model {
             Owner::Face(r, i) => {
                 let mesh = &m.geometry.get(r)?.mesh;
                 let face = mesh.faces.get(i)?;
-                let loops = 1 + face.holes.len();
+                let loops = face.holes.len().saturating_add(1);
                 Some((Planes::print(face, &mesh.vertices), loops))
             }
             _ => None,
@@ -4190,7 +4246,8 @@ impl Carried {
             field.owner() == OpaqueOwner::Style || *field == OpaqueField::DefinitionLayer
         };
         let owned = o.owned.keys().chain(o.dropped.keys());
-        owned.filter(|(field, _)| !uncounted(field)).count() + self.opaque_entities()
+        (owned.filter(|(field, _)| !uncounted(field)).count())
+            .saturating_add(self.opaque_entities())
     }
 
     /// The names of the option sets read, in order, where they are not those

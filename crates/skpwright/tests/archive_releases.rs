@@ -168,9 +168,13 @@ fn the_grammar_does_not_write_an_archive_release() {
 }
 
 /// A stream layout is a question about the stream container: asked of an
-/// archive release it panics, in release builds too, instead of answering
-/// with a stream value.
+/// archive release it panics instead of answering with a stream value. The
+/// check is a `debug_assert!`, so only debug builds panic.
 #[test]
+#[cfg_attr(
+    not(debug_assertions),
+    ignore = "the check is a debug_assert; run `cargo test -p skpwright --features unstable --test archive_releases`"
+)]
 fn no_stream_layout_answers_for_an_archive_release() {
     macro_rules! layouts {
         ($($name:ident),* $(,)?) => {

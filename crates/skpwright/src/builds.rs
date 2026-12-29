@@ -120,6 +120,16 @@ pub(crate) const STYLE_CONSTANTS_BEFORE_26: [(u32, u32, &str); 4] = [
 
 /// Whether the model was last saved by the web app, by the last entry of
 /// its save history.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn saved_on_web(model: &RawModel) -> bool {
     model
         .save_history()
@@ -247,6 +257,16 @@ impl Row {
     }
 
     /// Whether the label is `version` (major, minor, patch) or later.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn since(&self, version: (u32, u32, u32)) -> bool {
         numbers(self.label) >= version
     }
@@ -257,6 +277,16 @@ impl Row {
     }
 
     /// The label's major and minor numbers.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn major_minor(&self) -> (u8, u8) {
         let mut n = self.label.split('.').map(|x| x.parse().unwrap_or(0));
         (n.next().unwrap_or(0), n.next().unwrap_or(0))
@@ -280,6 +310,16 @@ impl Row {
 }
 
 /// The major, minor and patch numbers of a version label.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn numbers(label: &str) -> (u32, u32, u32) {
     let mut n = label.split('.').map(|x| x.parse().unwrap_or(0));
     let mut next = || n.next().unwrap_or(0);
@@ -514,6 +554,16 @@ pub struct Build(u8);
 
 impl Build {
     /// Every row, oldest first.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub fn rows() -> &'static [Build] {
         &BUILDS
     }
@@ -531,6 +581,16 @@ impl Build {
     /// last entry of its save history. A label the table lists at that
     /// revision on one line only takes that row, whatever line the entry
     /// suggests. `None` when they name no row.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub fn of_model(model: &RawModel) -> Option<Build> {
         if model.container != Container::Archive {
             return None;
@@ -550,6 +610,16 @@ impl Build {
     /// build is listed ([`Build::of_model`]), it is of no release, or no row
     /// qualifies, as for a label its revision contradicts
     /// (`corpus/2027/rev-ver-25.skp`).
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn of_unlisted(model: &RawModel) -> Option<Build> {
         use crate::archive_xml::{FITTING_SINCE, PBR_SINCE, WORKFLOW_SINCE};
         if Build::of_model(model).is_some() {
@@ -576,24 +646,48 @@ impl Build {
         of_line()
             .rfind(|(_, r)| numbers(r.label) <= label)
             .or_else(|| of_line().next())
-            .map(|&(i, _)| Build(i as u8))
+            .and_then(|&(i, _)| u8::try_from(i).ok().map(Build))
     }
 
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn find(version: &str, revision: Option<u16>, web: bool) -> Option<Build> {
         let label = version.strip_prefix('{')?.strip_suffix('}')?;
         ROWS.iter()
             .position(|r| {
                 r.label == label && r.web == web && revision.is_none_or(|n| n == r.revision)
             })
-            .map(|i| Build(i as u8))
+            .and_then(|i| u8::try_from(i).ok().map(Build))
     }
 
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn row(self) -> &'static Row {
-        &ROWS[self.0 as usize]
+        // bound: a `Build` is made only from a position in `ROWS`.
+        #[allow(clippy::indexing_slicing)]
+        &ROWS[usize::from(self.0)]
     }
 
     /// The row `ArchiveTarget::ByContent` and `ArchiveTarget::Revision`
     /// write at revision 17 or 18.
+    // bound: the build table holds the 2026 and 2027 rows.
+    #[allow(clippy::expect_used)]
     pub(crate) fn of_revision(revision: crate::Revision) -> Build {
         let release = if revision >= crate::Revision::R18 {
             Release::R2027
@@ -685,6 +779,8 @@ pub mod mutation {
     }
 
     /// The row of `build` as it is written.
+    // bound: the mutation test names only rules of FLAGS, which the table holds.
+    #[allow(clippy::expect_used)]
     pub(crate) fn row(build: Build) -> Row {
         let mut row = *build.row();
         match change(build) {

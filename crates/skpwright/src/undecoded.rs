@@ -2,6 +2,17 @@
 //! without being understood, counted by file and written as the table of
 //! `docs/UNDECODED.md`.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::archive_tree::{Body, Record};
@@ -363,15 +374,16 @@ impl Ledger {
             &mut other,
         );
         for class in other {
-            self.0.entry(class).or_default().other += 1;
+            let tally = self.0.entry(class).or_default();
+            tally.other = tally.other.saturating_add(1);
         }
         let mut met = BTreeSet::new();
         for (row, value) in found {
             let tally = self.0.entry(row.clone()).or_default();
-            tally.occurrences += 1;
+            tally.occurrences = tally.occurrences.saturating_add(1);
             tally.values.insert(value);
             if met.insert(row) {
-                tally.files += 1;
+                tally.files = tally.files.saturating_add(1);
                 if tally.examples.len() < 2 {
                     tally.examples.push(name.to_string());
                 }

@@ -7,7 +7,19 @@
 //! may share one compressed stream, so what a file inflates to is bounded by
 //! what it has cost so far and not by its length.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::budget::{Budget, Which};
+use crate::extract::le_bytes;
 use crate::model::Error;
 
 const EOCD_SIG: u32 = 0x0605_4b50;
@@ -62,7 +74,7 @@ pub struct Archive<'a> {
 /// The work of comparing `name` with `scanned` entry names: a unit for each,
 /// and more for a name so long that one comparison takes longer than that.
 pub(crate) fn lookup_work(scanned: usize, name: &str) -> usize {
-    scanned.saturating_mul(1 + name.len() / 1024)
+    scanned.saturating_mul((name.len() / 1024).saturating_add(1))
 }
 
 /// The names and sizes of a directory of `len` entries, charged to `budget`;
@@ -84,12 +96,11 @@ pub(crate) fn listed<'n>(
 }
 
 fn u16_at(d: &[u8], o: usize) -> Option<u16> {
-    d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    le_bytes::<2>(d, o).map(u16::from_le_bytes)
 }
 
 fn u32_at(d: &[u8], o: usize) -> Option<u32> {
-    d.get(o..o + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    le_bytes::<4>(d, o).map(u32::from_le_bytes)
 }
 
 impl<'a> Archive<'a> {
@@ -107,14 +118,17 @@ impl<'a> Archive<'a> {
         let lo = data.len().saturating_sub(22 + 0xFFFF);
         let mut found = None;
         for o in (lo..=data.len().saturating_sub(22)).rev() {
-            let ends_file = u16_at(data, o + 20).map(|c| o + 22 + c as usize) == Some(data.len());
+            // The field at `n` bytes into the record.
+            let at = |n: usize| o.saturating_add(n);
+            let ends_file =
+                u16_at(data, at(20)).map(|c| at(22).saturating_add(c as usize)) == Some(data.len());
             if u32_at(data, o) != Some(EOCD_SIG) || !ends_file {
                 continue;
             }
             let (Some(count), Some(cd_size), Some(cd_off)) = (
-                u16_at(data, o + 10),
-                u32_at(data, o + 12),
-                u32_at(data, o + 16),
+                u16_at(data, at(10)),
+                u32_at(data, at(12)),
+                u32_at(data, at(16)),
             ) else {
                 continue;
             };
@@ -125,7 +139,7 @@ impl<'a> Archive<'a> {
             // Stored offsets count from the archive's first byte; the
             // directory ends where the EOCD begins.
             let (cd_size, cd_off) = (cd_size as usize, cd_off as usize);
-            if o.checked_sub(cd_size + cd_off) == Some(start) {
+            if o.checked_sub(cd_size.saturating_add(cd_off)) == Some(start) {
                 found = Some((count as usize, cd_off));
                 break;
             }
@@ -137,24 +151,26 @@ impl<'a> Archive<'a> {
         budget.charge(count)?;
         budget.reserve_of::<Entry>(count)?;
         let mut entries = Vec::with_capacity(count);
-        let mut o = base + cd_off;
+        let mut o = base.saturating_add(cd_off);
         for _ in 0..count {
             if u32_at(data, o) != Some(CDIR_SIG) {
                 return Err(Error::damaged(format!(
                     "bad central-directory entry at {o:#x}"
                 )));
             }
-            let flags = u16_at(data, o + 8).ok_or_else(truncated)?;
-            let method = u16_at(data, o + 10).ok_or_else(truncated)?;
-            let crc32 = u32_at(data, o + 16).ok_or_else(truncated)?;
-            let compressed = u32_at(data, o + 20).ok_or_else(truncated)? as usize;
-            let size = u32_at(data, o + 24).ok_or_else(truncated)? as usize;
-            let nlen = u16_at(data, o + 28).ok_or_else(truncated)? as usize;
-            let xlen = u16_at(data, o + 30).ok_or_else(truncated)? as usize;
-            let clen = u16_at(data, o + 32).ok_or_else(truncated)? as usize;
-            let local = u32_at(data, o + 42).ok_or_else(truncated)? as usize;
+            let at = |n: usize| o.saturating_add(n);
+            let flags = u16_at(data, at(8)).ok_or_else(truncated)?;
+            let method = u16_at(data, at(10)).ok_or_else(truncated)?;
+            let crc32 = u32_at(data, at(16)).ok_or_else(truncated)?;
+            let compressed = u32_at(data, at(20)).ok_or_else(truncated)? as usize;
+            let size = u32_at(data, at(24)).ok_or_else(truncated)? as usize;
+            let nlen = u16_at(data, at(28)).ok_or_else(truncated)? as usize;
+            let xlen = u16_at(data, at(30)).ok_or_else(truncated)? as usize;
+            let clen = u16_at(data, at(32)).ok_or_else(truncated)? as usize;
+            let local = u32_at(data, at(42)).ok_or_else(truncated)? as usize;
             let name = data
-                .get(o + 46..o + 46 + nlen)
+                .get(at(46)..)
+                .and_then(|d| d.get(..nlen))
                 .ok_or_else(|| damaged("truncated entry name"))?;
             if flags & 1 != 0 {
                 return Err(damaged("encrypted ZIP entries are not supported"));
@@ -169,9 +185,12 @@ impl<'a> Archive<'a> {
                 crc32,
                 compressed,
                 size,
-                local: base + local,
+                local: base.saturating_add(local),
             });
-            o += 46 + nlen + xlen + clen;
+            o = at(46)
+                .saturating_add(nlen)
+                .saturating_add(xlen)
+                .saturating_add(clen);
         }
         Ok(Archive {
             data,
@@ -183,18 +202,20 @@ impl<'a> Archive<'a> {
     /// The first entry of the name; `Ok(None)` when absent.
     pub fn entry(&self, name: &str) -> Result<Option<&Entry>, Error> {
         let at = self.entries.iter().position(|e| e.name == name);
-        let scanned = at.map_or(self.entries.len(), |i| i + 1);
+        let scanned = at.map_or(self.entries.len(), |i| i.saturating_add(1));
         self.budget.charge(lookup_work(scanned, name))?;
-        Ok(at.map(|i| &self.entries[i]))
+        Ok(at.and_then(|i| self.entries.get(i)))
     }
 
     /// The entry's compressed bytes exactly as stored in the archive.
     pub(crate) fn raw(&self, e: &Entry) -> &'a [u8] {
         let d = self.data;
-        let nlen = u16_at(d, e.local + 26).unwrap_or(0) as usize;
-        let xlen = u16_at(d, e.local + 28).unwrap_or(0) as usize;
-        let start = e.local + 30 + nlen + xlen;
-        d.get(start..start + e.compressed).unwrap_or(&[])
+        let at = |n: usize| e.local.saturating_add(n);
+        let nlen = u16_at(d, at(26)).unwrap_or(0) as usize;
+        let xlen = u16_at(d, at(28)).unwrap_or(0) as usize;
+        let start = at(30).saturating_add(nlen).saturating_add(xlen);
+        d.get(start..start.saturating_add(e.compressed))
+            .unwrap_or(&[])
     }
 
     /// The uncompressed bytes of `e`, CRC-checked. Each call inflates the
@@ -206,11 +227,12 @@ impl<'a> Archive<'a> {
         if u32_at(d, e.local) != Some(LOCAL_SIG) {
             return Err(bad("bad local header".into()));
         }
-        let nlen = u16_at(d, e.local + 26).ok_or_else(truncated)? as usize;
-        let xlen = u16_at(d, e.local + 28).ok_or_else(truncated)? as usize;
-        let start = e.local + 30 + nlen + xlen;
+        let at = |n: usize| e.local.saturating_add(n);
+        let nlen = u16_at(d, at(26)).ok_or_else(truncated)? as usize;
+        let xlen = u16_at(d, at(28)).ok_or_else(truncated)? as usize;
+        let start = at(30).saturating_add(nlen).saturating_add(xlen);
         let raw = d
-            .get(start..start + e.compressed)
+            .get(start..start.saturating_add(e.compressed))
             .ok_or_else(|| bad("entry data overruns the file".into()))?;
         // Bound memory before inflating: the declared size is untrusted.
         if e.size
@@ -338,28 +360,27 @@ pub(crate) struct OutEntry<'a> {
 /// name past 65,535 bytes is refused rather than written with wrapped
 /// fields.
 pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String> {
-    if entries.len() > u16::MAX as usize {
-        return Err(format!(
-            "{} entries exceed the ZIP32 limit of 65535",
-            entries.len()
-        ));
-    }
+    let count = u16::try_from(entries.len())
+        .map_err(|_| format!("{} entries exceed the ZIP32 limit of 65535", entries.len()))?;
     let too_big = |what: &str, name: &str, n: usize| -> Result<u32, String> {
         u32::try_from(n).map_err(|_| format!("{name}: {what} {n} exceeds the ZIP32 limit"))
     };
+    // The size, compressed size and name length fields of each entry.
+    let mut fields = Vec::with_capacity(entries.len());
     for e in entries {
-        too_big("size", e.name, e.size)?;
-        too_big("compressed size", e.name, e.compressed.len())?;
-        if e.name.len() > u16::MAX as usize {
-            return Err(format!(
+        let size = too_big("size", e.name, e.size)?;
+        let compressed = too_big("compressed size", e.name, e.compressed.len())?;
+        let name = u16::try_from(e.name.len()).map_err(|_| {
+            format!(
                 "entry name of {} bytes exceeds the ZIP32 limit",
                 e.name.len()
-            ));
-        }
+            )
+        })?;
+        fields.push((size, compressed, name));
     }
     let mut z = Vec::new();
     let mut locals = Vec::with_capacity(entries.len());
-    for e in entries {
+    for (e, &(size, compressed, name)) in entries.iter().zip(&fields) {
         locals.push(too_big("offset", e.name, z.len())?);
         z.extend(LOCAL_SIG.to_le_bytes());
         z.extend(45u16.to_le_bytes());
@@ -368,9 +389,9 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
         z.extend(0u16.to_le_bytes()); // time
         z.extend(0x0020u16.to_le_bytes()); // date
         z.extend(e.crc32.to_le_bytes());
-        z.extend((e.compressed.len() as u32).to_le_bytes());
-        z.extend((e.size as u32).to_le_bytes());
-        z.extend((e.name.len() as u16).to_le_bytes());
+        z.extend(compressed.to_le_bytes());
+        z.extend(size.to_le_bytes());
+        z.extend(name.to_le_bytes());
         z.extend(20u16.to_le_bytes());
         z.extend(e.name.as_bytes());
         z.extend([0x01, 0x00, 0x10, 0x00]);
@@ -378,8 +399,8 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
         z.extend(e.compressed);
     }
     let cd = z.len();
-    too_big("central directory offset", "archive", cd)?;
-    for (e, &local) in entries.iter().zip(&locals) {
+    let cd_off = too_big("central directory offset", "archive", cd)?;
+    for ((e, &(size, compressed, name)), &local) in entries.iter().zip(&fields).zip(&locals) {
         let flags = e.flags & LEVEL_FLAGS;
         z.extend(CDIR_SIG.to_le_bytes());
         z.extend(0u16.to_le_bytes()); // version made by
@@ -389,9 +410,9 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
         z.extend(0u16.to_le_bytes());
         z.extend(0x0020u16.to_le_bytes());
         z.extend(e.crc32.to_le_bytes());
-        z.extend((e.compressed.len() as u32).to_le_bytes());
-        z.extend((e.size as u32).to_le_bytes());
-        z.extend((e.name.len() as u16).to_le_bytes());
+        z.extend(compressed.to_le_bytes());
+        z.extend(size.to_le_bytes());
+        z.extend(name.to_le_bytes());
         z.extend(0u16.to_le_bytes()); // extra
         z.extend(0u16.to_le_bytes()); // comment
         z.extend(0u16.to_le_bytes()); // disk
@@ -405,25 +426,31 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
         z.extend(local.to_le_bytes());
         z.extend(e.name.as_bytes());
     }
-    let cd_len = (z.len() - cd) as u32;
+    let cd_len = too_big(
+        "central directory size",
+        "archive",
+        z.len().saturating_sub(cd),
+    )?;
     z.extend(EOCD_SIG.to_le_bytes());
     z.extend(0u16.to_le_bytes());
     z.extend(0u16.to_le_bytes());
-    z.extend((entries.len() as u16).to_le_bytes());
-    z.extend((entries.len() as u16).to_le_bytes());
+    z.extend(count.to_le_bytes());
+    z.extend(count.to_le_bytes());
     z.extend(cd_len.to_le_bytes());
-    z.extend((cd as u32).to_le_bytes());
+    z.extend(cd_off.to_le_bytes());
     z.extend(0u16.to_le_bytes()); // comment
     Ok(z)
 }
 
 /// CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320), as ZIP stores it.
+// bound: the table index is masked to eight bits and the table holds 256
+#[allow(clippy::indexing_slicing)]
 pub fn crc32(data: &[u8]) -> u32 {
     static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
     let table = TABLE.get_or_init(|| {
         let mut t = [0u32; 256];
-        for (i, slot) in t.iter_mut().enumerate() {
-            let mut c = i as u32;
+        for (i, slot) in (0u32..).zip(t.iter_mut()) {
+            let mut c = i;
             for _ in 0..8 {
                 c = if c & 1 != 0 {
                     0xEDB8_8320 ^ (c >> 1)

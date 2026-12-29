@@ -18,10 +18,22 @@
 //! containers of a pair it knows (§16.2: a leaf payload may tile as
 //! records).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::BTreeSet;
 
 use crate::archive_tree::is_container;
 use crate::budget::Budget;
+use crate::extract::le_bytes;
 use crate::Diagnostic;
 
 /// The containers of `meta/meta.dat` (§16.1): the top record, the save
@@ -669,10 +681,7 @@ pub(crate) const ENTRY_PATTERNS: &[&str] = &[
 /// named by what the files name them (a material's texture, a scene's
 /// thumbnail), so the folder is the pattern.
 pub(crate) fn entry_pattern(name: &str) -> &str {
-    match name.find('/') {
-        Some(i) => &name[..=i],
-        None => name,
-    }
+    name.split_inclusive('/').next().unwrap_or(name)
 }
 
 /// Whether `name` matches a pattern of [`ENTRY_PATTERNS`].
@@ -687,16 +696,17 @@ fn split<'a>(data: &'a [u8], base: usize, budget: &Budget) -> Option<Vec<(u16, &
     let mut out = Vec::new();
     let mut o = 0usize;
     while o < data.len() {
-        let head = data.get(o..o + 6)?;
-        let tag = u16::from_le_bytes([head[0], head[1]]);
-        let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
-        let body = (o + 6).checked_add(len).and_then(|e| data.get(o + 6..e))?;
+        let [t0, t1, l0, l1, l2, l3] = le_bytes::<6>(data, o)?;
+        let tag = u16::from_le_bytes([t0, t1]);
+        let len = u32::from_le_bytes([l0, l1, l2, l3]) as usize;
+        let start = o.saturating_add(6);
+        let body = data.get(start..)?.get(..len)?;
         budget.charge(1).ok()?;
         budget
             .reserve_of::<(Found<'_>, (u16, &[u8], usize))>(1)
             .ok()?;
-        out.push((tag, body, base + o + 6));
-        o += 6 + len;
+        out.push((tag, body, base.saturating_add(start)));
+        o = start.saturating_add(len);
     }
     Some(out)
 }
@@ -757,7 +767,7 @@ fn walk<'a>(
             tag,
             data,
             off,
-            depth: f.depth + 1,
+            depth: f.depth.saturating_add(1),
             section,
         }));
     }
@@ -909,8 +919,8 @@ fn skipped(place: &str, f: &Found<'_>) -> Diagnostic {
 fn skipped_as(class: String, f: &Found<'_>) -> Diagnostic {
     Diagnostic::Skipped {
         class,
-        at: f.off - 6,
-        bytes: f.data.len() + 6,
+        at: f.off.saturating_sub(6),
+        bytes: f.data.len().saturating_add(6),
     }
 }
 

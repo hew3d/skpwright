@@ -9,6 +9,17 @@
 //! The images of the runs and their handles, which have no rows, are
 //! changed here too.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::mem;
 
 use crate::remove::Cut;
@@ -29,18 +40,20 @@ struct Taken {
 /// The row of a placement that has none. It has no name, so no writer
 /// takes anything from it.
 fn row_of(raw: &RawModel, p: &PlacedInstance) -> Instance {
+    let [_, _, _, _, _, _, _, _, _, x, y, z, _] = p.transform;
     let links = &raw.definition_links;
     let definition = links
         .binary_search_by_key(&p.defref, |l| l.0)
         .ok()
-        .and_then(|at| raw.definitions.get(links[at].1))
+        .and_then(|at| links.get(at))
+        .and_then(|link| raw.definitions.get(link.1))
         .map(|d| d.name.clone());
     Instance {
         pid: p.pid,
         definition,
         defref: p.defref,
         offset: 0,
-        translation_m: [9, 10, 11].map(|k| p.transform[k] / INCH),
+        translation_m: [x, y, z].map(|t| t / INCH),
         transform: p.transform,
         material: Some(p.material),
         name: None,
@@ -72,14 +85,14 @@ impl Model {
         let placed = self.raw.geometry.iter().flat_map(|r| &r.placed);
         for (p, joined) in placed.zip(joined) {
             let row = joined.and_then(|i| {
-                moved_to[i] = rows.len();
-                old[i].take()
+                *moved_to.get_mut(i)? = rows.len();
+                old.get_mut(i)?.take()
             });
             rows.push(row.unwrap_or_else(|| row_of(&self.raw, p)));
         }
-        for (i, row) in old.into_iter().enumerate() {
+        for (to, row) in moved_to.iter_mut().zip(old) {
             if let Some(row) = row {
-                moved_to[i] = rows.len();
+                *to = rows.len();
                 rows.push(row);
             }
         }
@@ -98,15 +111,22 @@ impl Model {
     }
 
     /// Put a placement at the end of the run at `run`; its place.
+    // bound: the callers found `run` in the tables, which hold the model's
+    // runs.
+    #[allow(clippy::indexing_slicing)]
     fn put(&mut self, run: usize, taken: Taken) -> usize {
         self.note_placed(taken.placed.defref);
         let placed = &mut self.raw.geometry[run].placed;
-        let at = self.tables.run_first.first(run) + placed.len();
+        let at = self
+            .tables
+            .run_first
+            .first(run)
+            .saturating_add(placed.len());
         placed.push(taken.placed);
         self.raw.instances.insert(at, taken.row);
         let hatch = &mut self.raw.features.instance_hatch;
         for (row, _) in hatch.iter_mut().filter(|h| h.0 >= at) {
-            *row += 1;
+            *row = row.saturating_add(1);
         }
         hatch.extend(taken.hatch.into_iter().map(|pattern| (at, pattern)));
         hatch.sort_by_key(|h| h.0);
@@ -116,8 +136,11 @@ impl Model {
 
     /// Take the placement at `position` of the run at `run` out, its handle
     /// left to the caller.
+    // bound: the callers found `run` and `position` of a placement the
+    // tables hold.
+    #[allow(clippy::indexing_slicing)]
     fn take(&mut self, run: usize, position: usize) -> Taken {
-        let at = self.tables.run_first.first(run) + position;
+        let at = self.tables.run_first.first(run).saturating_add(position);
         let mut taken = Vec::new();
         let hatch = &mut self.raw.features.instance_hatch;
         hatch.retain_mut(|(row, pattern)| {
@@ -125,7 +148,7 @@ impl Model {
                 taken.push(*pattern);
                 return false;
             }
-            *row -= usize::from(*row > at);
+            *row = row.saturating_sub(usize::from(*row > at));
             true
         });
         self.tables.run_first.remove_one(run);
@@ -161,7 +184,7 @@ impl Model {
     pub(crate) fn move_placement(&mut self, id: InstanceId, to: usize) -> Option<()> {
         self.order_rows();
         let (run, position, _) = self.tables.placement(id)?;
-        let from = self.tables.run_first.first(run) + position;
+        let from = self.tables.run_first.first(run).saturating_add(position);
         let taken = self.take(run, position);
         let at = self.put(to, taken);
         self.tables.instances.relocate(from, at);
@@ -180,30 +203,36 @@ impl Model {
         self.forget_pids();
         let mut kept = Vec::new();
         for (r, run) in self.raw.geometry.iter_mut().enumerate() {
-            let mut position = 0;
+            let mut position = 0usize;
             run.placed.retain(|p| {
                 let k = keep(r, position, p);
-                position += 1;
+                position = position.saturating_add(1);
                 kept.push(k);
                 k
             });
         }
         // By old place, the number removed before it.
         let mut removed = vec![0];
+        let mut gone = 0usize;
         for &k in &kept {
-            removed.push(removed[removed.len() - 1] + usize::from(!k));
+            gone = gone.saturating_add(usize::from(!k));
+            removed.push(gone);
         }
-        let mut at = 0;
+        let mut at = 0usize;
         self.raw.instances.retain(|_| {
-            at += 1;
-            kept.get(at - 1) != Some(&false)
+            let k = kept.get(at) != Some(&false);
+            at = at.saturating_add(1);
+            k
         });
         self.raw.features.instance_hatch.retain_mut(|(row, _)| {
             let k = kept.get(*row) != Some(&false);
-            *row -= removed[(*row).min(kept.len())];
+            // `removed` ends in `gone`, for a row past the placements.
+            *row = row.saturating_sub(removed.get(*row).copied().unwrap_or(gone));
             k
         });
-        self.tables.instances.retain(|at| kept[at]);
+        self.tables
+            .instances
+            .retain(|at| kept.get(at) != Some(&false));
         self.count_runs();
     }
 
@@ -281,7 +310,7 @@ impl Model {
         self.tables.run_first.push_empty();
         self.tables.image_first.push_empty();
         self.raw.geometry.push(run);
-        self.raw.geometry.len() - 1
+        self.raw.geometry.len().saturating_sub(1)
     }
 
     /// Remove runs whose placements and images were removed. For the removal of

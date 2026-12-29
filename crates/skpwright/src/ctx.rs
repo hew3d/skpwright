@@ -11,6 +11,17 @@
 //! body readers can consult the schema the FILE declares rather than
 //! assuming 2017's (Phase 0.2 builds the registry lookup on top of this).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 
 use crate::budget::Budget;
@@ -42,7 +53,7 @@ pub enum Container {
 /// of releases 3 to 2020).
 pub fn detect_container(d: &[u8]) -> Container {
     match header::object_stream_start(d) {
-        Some(start) if start + 2 <= d.len() && d[start..start + 2] == [0xFF, 0xFF] => {
+        Some(start) if d.get(start..).is_some_and(|r| r.starts_with(&[0xFF, 0xFF])) => {
             return Container::Stream
         }
         _ => {}
@@ -58,10 +69,10 @@ pub fn detect_container(d: &[u8]) -> Container {
 /// corpus/archive-container file).
 pub(crate) fn zip_start(d: &[u8]) -> Option<usize> {
     let end = header::strings_end(d)?;
-    d.get(end..d.len().min(end + 64))?
+    d.get(end..d.len().min(end.saturating_add(64)))?
         .windows(4)
         .position(|w| w == b"PK\x03\x04")
-        .map(|i| end + i)
+        .map(|i| end.saturating_add(i))
 }
 
 /// Where the file to read starts in `d`: 0, except in a 2026-container
@@ -86,10 +97,17 @@ pub(crate) fn last_copy(d: &[u8]) -> usize {
     }
     (EOCD_LEN..d.len())
         .rev()
-        .filter(|&h| d[h..].starts_with(HEADER) && d[h - EOCD_LEN..].starts_with(b"PK\x05\x06"))
+        .filter(|&h| {
+            let end = h.checked_sub(EOCD_LEN).and_then(|at| d.get(at..));
+            d.get(h..).is_some_and(|r| r.starts_with(HEADER))
+                && end.is_some_and(|r| r.starts_with(b"PK\x05\x06"))
+        })
         // Bounds the work on a file crafted to hold many such places.
         .take(4)
-        .find(|&h| whole(&d[..h]) && whole(&d[h..]))
+        .find(|&h| {
+            d.split_at_checked(h)
+                .is_some_and(|(first, last)| whole(first) && whole(last))
+        })
         .unwrap_or(0)
 }
 

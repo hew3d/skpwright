@@ -15,6 +15,16 @@ pub struct Note {
 
 impl Note {
     /// A note with no count and no subject.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn new(kind: NoteKind, message: impl Into<String>) -> Note {
         Note {
             kind,
@@ -35,6 +45,16 @@ impl Note {
     }
 
     /// The note, about `subject`.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn about(mut self, subject: Subject) -> Note {
         self.subject = Some(subject);
         self
@@ -57,6 +77,16 @@ impl Note {
     }
 
     /// The note's text.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub fn message(&self) -> &str {
         &self.message
     }
@@ -325,7 +355,7 @@ const fn all_kinds() -> [NoteKind; ALL_LEN] {
         at += 1;
         i += 1;
     }
-    assert!(at == ALL_LEN);
+    debug_assert!(at == ALL_LEN);
     all
 }
 

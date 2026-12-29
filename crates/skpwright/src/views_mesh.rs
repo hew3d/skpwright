@@ -1,6 +1,17 @@
 //! The views of mesh elements, curves and the other lists of a container:
 //! section planes, guide points and polylines.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 
 use crate::handles::Container;
@@ -526,6 +537,9 @@ impl CurveRef<'_> {
 /// how [`crate::stream_file::ends_of`] takes them, and the members at
 /// each vertex.
 #[allow(clippy::type_complexity)]
+// bound: `members` are places of edges of the mesh, of which there are
+// fewer than `u32::MAX`, and `v` holds two ends.
+#[allow(clippy::indexing_slicing, clippy::cast_possible_truncation)]
 fn held_by(
     members: &[usize],
     mesh: &crate::Mesh,
@@ -563,8 +577,8 @@ pub(crate) fn computed_ends(
     let closed = at_vertex.values().all(|on| on.len() != 1);
     let points = (held.iter())
         .flat_map(|(_, v)| *v)
-        .map(|v| (v, mesh.vertices[v as usize]))
-        .collect();
+        .map(|v| Some((v, *mesh.vertices.get(v as usize)?)))
+        .collect::<Option<_>>()?;
     // As the file's 14 f64; the rule holds in any unit of length.
     let params = arc.map(|a| {
         let mut p = [0.0; 14];
@@ -577,11 +591,12 @@ pub(crate) fn computed_ends(
         p
     });
     let (mut first, mut last) = crate::stream_file::ends_of(&held, params.as_ref(), &points);
-    let at_end = |k: u32| held[k as usize].1.iter().any(|v| at_vertex[v].len() == 1);
+    let end = |v: &u32| at_vertex.get(v).is_some_and(|on| on.len() == 1);
+    let at_end = |k: u32| (held.get(k as usize)).is_some_and(|h| h.1.iter().any(end));
     if !closed && !(at_end(first) && at_end(last)) {
         (first, last) = crate::stream_file::chain_ends(&held);
     }
-    Some((members[first as usize], members[last as usize]))
+    Some((*members.get(first as usize)?, *members.get(last as usize)?))
 }
 
 /// Whether the edge at `edge` can be the first of the curve whose edges
@@ -592,8 +607,9 @@ pub(crate) fn computed_ends(
 pub(crate) fn can_start(members: &[usize], edge: usize, mesh: &crate::Mesh) -> bool {
     let (held, at_vertex) = held_by(members, mesh);
     members.binary_search(&edge).is_ok_and(|k| {
+        let end = |v: &u32| at_vertex.get(v).is_some_and(|on| on.len() == 1);
         at_vertex.values().all(|on| on.len() != 1)
-            || held[k].1.iter().any(|v| at_vertex[v].len() == 1)
+            || held.get(k).is_some_and(|h| h.1.iter().any(end))
     })
 }
 
@@ -615,11 +631,13 @@ pub(crate) fn kept_ends(
     }
     // Two edges of the curve, at its two chain ends or, on a closed
     // curve, neighbors.
-    let ends = |e: usize| [mesh.edges[e].v0, mesh.edges[e].v1];
+    let ends = |e: usize| mesh.edges.get(e).map(|e| [e.v0, e.v1]);
     let fits = members.len() == 1
         || first != last
             && can_start(members, last, mesh)
-            && (!is_closed(members, mesh) || ends(first).iter().any(|v| ends(last).contains(v)));
+            && (!is_closed(members, mesh)
+                || (ends(first).zip(ends(last)))
+                    .is_some_and(|(a, b)| a.iter().any(|v| b.contains(v))));
     if fits {
         return Some((first, last));
     }
@@ -658,12 +676,18 @@ fn chain_order(
     };
     // The side of the first edge to leave by: away from a chain end, and
     // on a closed curve away from the last edge.
-    let [v0, v1] = held[first].1;
-    let alone = |v: u32| at_vertex[&v].len() == 1;
-    let to_last = |v: u32| at_vertex[&v].iter().any(|&k| k != first && k == last);
-    let mut at = if alone(v0) {
+    let Some(&(_, [v0, v1])) = held.get(first) else {
+        return members.to_vec();
+    };
+    // The chains name every end, so a missing vertex is broken: keep the order.
+    let (Some(at0), Some(at1)) = (at_vertex.get(&v0), at_vertex.get(&v1)) else {
+        return members.to_vec();
+    };
+    let alone = |incident: &[usize]| incident.len() == 1;
+    let to_last = |incident: &[usize]| incident.iter().any(|&k| k != first && k == last);
+    let mut at = if alone(at0) {
         v1
-    } else if alone(v1) || (to_last(v1) && !to_last(v0)) {
+    } else if alone(at1) || (to_last(at1) && !to_last(at0)) {
         v0
     } else {
         v1
@@ -673,15 +697,21 @@ fn chain_order(
     let mut order = Vec::with_capacity(held.len());
     let mut next = Some(first);
     while let Some(k) = next {
-        used[k] = true;
-        order.push(members[k]);
-        next = untaken.at(at, &at_vertex[&at], &used);
-        if let Some(i) = next {
-            let v = held[i].1;
+        let (Some(taken), Some(&member)) = (used.get_mut(k), members.get(k)) else {
+            return members.to_vec();
+        };
+        *taken = true;
+        order.push(member);
+        let Some(incident) = at_vertex.get(&at) else {
+            return members.to_vec();
+        };
+        next = untaken.at(at, incident, &used);
+        if let Some(&(_, v)) = next.and_then(|i| held.get(i)) {
             at = if v[0] == at { v[1] } else { v[0] };
         }
     }
-    order.extend((0..held.len()).filter(|&k| !used[k]).map(|k| members[k]));
+    let left = members.iter().zip(&used).filter(|(_, &taken)| !taken);
+    order.extend(left.map(|(&member, _)| member));
     order
 }
 

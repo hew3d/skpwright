@@ -6,6 +6,17 @@
 //! container; a stream-container file holds none of it, so a model read
 //! from one carries an empty [`Features`].
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::stream_build::inch;
 use crate::twin::{Length, Twin};
 use crate::METERS_PER_INCH;
@@ -740,7 +751,10 @@ pub(crate) const FOLDER_DEPTH: usize = 64;
 /// [`FOLDER_DEPTH`].
 pub(crate) fn folders_too_deep(list: &[LayerFolder], depth: usize) -> bool {
     !list.is_empty()
-        && (depth >= FOLDER_DEPTH || list.iter().any(|f| folders_too_deep(&f.folders, depth + 1)))
+        && (depth >= FOLDER_DEPTH
+            || list
+                .iter()
+                .any(|f| folders_too_deep(&f.folders, depth.saturating_add(1))))
 }
 
 /// A layer folder (`0x3e80`): a name, the layers directly in it and its
@@ -982,18 +996,21 @@ pub(crate) fn pattern_lines(b: &[u8]) -> Option<Vec<HatchLine>> {
     let mut lines = Vec::new();
     let mut i = 0;
     while i < f.len() {
-        let head = f.get(i..i + 6)?;
-        let n = head[5];
-        if !(n >= 0.0 && n.fract() == 0.0 && n <= 65535.0) {
+        let [angle, x, y, shift, offset, count]: [f32; 6] =
+            f.get(i..i.saturating_add(6))?.try_into().ok()?;
+        if !(count >= 0.0 && count.fract() == 0.0 && count <= 65535.0) {
             return None;
         }
-        let n = n as usize;
-        let pairs = f.get(i + 6..i + 6 + 2 * n)?;
+        // bound: `count` is a whole number from 0 to 65535, checked above.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let n = count as usize;
+        let end = i.saturating_add(6).saturating_add(n.saturating_mul(2));
+        let pairs = f.get(i.saturating_add(6)..end)?;
         lines.push(HatchLine {
-            angle: head[0],
-            origin: [head[1], head[2]],
-            shift: head[3],
-            offset: head[4],
+            angle,
+            origin: [x, y],
+            shift,
+            offset,
             dashes: pairs
                 .as_chunks::<2>()
                 .0
@@ -1001,7 +1018,7 @@ pub(crate) fn pattern_lines(b: &[u8]) -> Option<Vec<HatchLine>> {
                 .map(|p| (p[0], p[1]))
                 .collect(),
         });
-        i += 6 + 2 * n;
+        i = end;
     }
     Some(lines)
 }
@@ -1010,48 +1027,49 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 
 /// Standard base64 with padding.
 pub(crate) fn base64(b: &[u8]) -> String {
-    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    let mut out = String::with_capacity(b.len().div_ceil(3).saturating_mul(4));
     for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16
-            | (*c.get(1).unwrap_or(&0) as u32) << 8
-            | *c.get(2).unwrap_or(&0) as u32;
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 {
-            B64[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if c.len() > 2 {
-            B64[n as usize & 63] as char
-        } else {
-            '='
-        });
+        // The bytes present, high byte first; a missing one is zero.
+        let n = c
+            .iter()
+            .zip([16u32, 8, 0])
+            .fold(0, |n, (&x, shift)| n | u32::from(x) << shift);
+        out.push(symbol(n >> 18));
+        out.push(symbol(n >> 12));
+        out.push(if c.len() > 1 { symbol(n >> 6) } else { '=' });
+        out.push(if c.len() > 2 { symbol(n) } else { '=' });
     }
     out
+}
+
+/// The base64 character of the low six bits of `v`.
+// bound: the index is masked to 0..64, the length of the table.
+#[allow(clippy::indexing_slicing)]
+fn symbol(v: u32) -> char {
+    B64[(v & 63) as usize] as char
 }
 
 /// Decode standard base64 (padding optional, whitespace ignored); `None`
 /// on any other character.
 pub(crate) fn unbase64(s: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len() / 4 * 3);
+    let mut out = Vec::with_capacity((s.len() / 4).saturating_mul(3));
     let (mut acc, mut bits) = (0u32, 0u32);
     for c in s.bytes() {
         let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
+            b'A'..=b'Z' => c.saturating_sub(b'A'),
+            b'a'..=b'z' => c.saturating_sub(b'a').saturating_add(26),
+            b'0'..=b'9' => c.saturating_sub(b'0').saturating_add(52),
             b'+' => 62,
             b'/' => 63,
             b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
             _ => return None,
         };
         acc = acc << 6 | v as u32;
-        bits += 6;
+        bits = bits.saturating_add(6);
         if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
+            bits = bits.saturating_sub(8);
+            out.push(u8::try_from(acc >> bits).ok()?);
+            acc &= (1u32 << bits).saturating_sub(1);
         }
     }
     Some(out)

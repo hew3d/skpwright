@@ -4,11 +4,22 @@
 //! text, dimension and font entities come from the continuous walk's map
 //! when the caller has one.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::budget::Budget;
 use crate::carchive::{Child, Slot};
 use crate::entity::Entity;
 use crate::extract::{
-    camera_at, f64le, mfc_str_at, mfc_str_end_at, u16le, u32le, viewpage_tag_before,
+    camera_at, f64le, le_bytes, mfc_str_at, mfc_str_end_at, u16le, u32le, viewpage_tag_before,
 };
 use crate::model::Error;
 use crate::settings::*;
@@ -67,6 +78,11 @@ fn stream_release(d: &[u8]) -> crate::Release {
         })
 }
 
+/// The `n` bytes of `d` at `off`, or `None` when fewer than `n` remain.
+fn span(d: &[u8], off: usize, n: usize) -> Option<&[u8]> {
+    d.get(off..)?.get(..n)
+}
+
 /// The current style's record (§10.8) as the grammar read it.
 pub(crate) struct CurrentStyle17 {
     pub(crate) name: String,
@@ -100,7 +116,7 @@ pub(crate) fn read(
     let release = stream_release(d);
     let rendering_known = release >= crate::Release::R6;
     if let Some((camera, ro, base)) = document_view(d, release, budget) {
-        displayed = d.get(base + 27).is_some_and(|&b| b != 0);
+        displayed = d.get(base.saturating_add(27)).is_some_and(|&b| b != 0);
         s.camera = Some(camera);
         if rendering_known {
             s.rendering = Some(ro);
@@ -130,8 +146,8 @@ pub(crate) fn read(
     // (Model Info ▸ Rendering).
     s.anti_aliased_textures = style_recs
         .last()
-        .and_then(|r| ref_slots(d, r.end + 4, budget))
-        .and_then(|(_, end)| d.get(end + 4))
+        .and_then(|r| ref_slots(d, r.end.saturating_add(4), budget))
+        .and_then(|(_, end)| d.get(end.saturating_add(4)))
         .map(|&b| b != 0);
     let found = Scenes {
         d,
@@ -177,22 +193,30 @@ fn document_tail(
     s: &mut Settings17,
     budget: &Budget,
 ) -> Option<()> {
-    let n = u32le(d, shadow_end + 2)?;
+    let n = u32le(d, shadow_end.saturating_add(2))?;
     let after_pages = if n == 0 {
-        shadow_end + 6
+        shadow_end.saturating_add(6)
     } else {
         last_scene_end?
     };
     let (_, ax) = object_ref(d, after_pages)?;
     let v = |o: usize| -> Option<[f64; 3]> {
-        Some([f64le(d, o)?, f64le(d, o + 8)?, f64le(d, o + 16)?])
+        Some([
+            f64le(d, o)?,
+            f64le(d, o.saturating_add(8))?,
+            f64le(d, o.saturating_add(16))?,
+        ])
     };
-    let (x, y, z) = (v(ax + 37)?, v(ax + 61)?, v(ax + 85)?);
+    let (x, y, z) = (
+        v(ax.saturating_add(37))?,
+        v(ax.saturating_add(61))?,
+        v(ax.saturating_add(85))?,
+    );
     let unit = |a: [f64; 3]| ((a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt() - 1.0).abs() < 1e-6;
     if !(unit(x) && unit(y) && unit(z)) {
         return None;
     }
-    let origin = v(ax + 13)?;
+    let origin = v(ax.saturating_add(13))?;
     s.axes = Some(Axes {
         twin: Twin::new(origin, m3(origin)),
         origin_m: m3(origin),
@@ -200,28 +224,28 @@ fn document_tail(
         y,
         z,
     });
-    let b0 = ax + 110 + 70;
+    let b0 = ax.saturating_add(110).saturating_add(70);
     let (dim_font, b) = font_ref(d, b0, map, s, budget)?;
-    let rgba = |o: usize| -> Option<[u8; 4]> { d.get(o..o + 4)?.try_into().ok() };
+    let rgba = |o: usize| le_bytes::<4>(d, o);
     let dims = DimensionDefaults {
         font: dim_font,
         aligned: *d.get(b)? != 0,
-        arrow: u32le(d, b + 14)?,
-        text_position: u32le(d, b + 54)?,
-        highlight_non_associated: *d.get(b + 22)? != 0,
-        radius_prefix: *d.get(b + 27)? != 0,
-        hide_foreshortened: *d.get(b + 28)? != 0,
-        hide_small: *d.get(b + 37)? != 0,
-        color: rgba(b + 46)?,
+        arrow: u32le(d, b.saturating_add(14))?,
+        text_position: u32le(d, b.saturating_add(54))?,
+        highlight_non_associated: *d.get(b.saturating_add(22))? != 0,
+        radius_prefix: *d.get(b.saturating_add(27))? != 0,
+        hide_foreshortened: *d.get(b.saturating_add(28))? != 0,
+        hide_small: *d.get(b.saturating_add(37))? != 0,
+        color: rgba(b.saturating_add(46))?,
     };
-    let (font, t) = font_ref(d, b + 61, map, s, budget)?;
-    let (screen_font, _) = font_ref(d, t + 22, map, s, budget)?;
+    let (font, t) = font_ref(d, b.saturating_add(61), map, s, budget)?;
+    let (screen_font, _) = font_ref(d, t.saturating_add(22), map, s, budget)?;
     s.text_defaults = Some(TextDefaults {
         font,
         screen_font,
-        arrow: u32le(d, t + 9)?,
-        leader_text_color: rgba(t + 14)?,
-        screen_text_color: rgba(t + 18)?,
+        arrow: u32le(d, t.saturating_add(9))?,
+        leader_text_color: rgba(t.saturating_add(14))?,
+        screen_text_color: rgba(t.saturating_add(18))?,
         leader: u32le(d, t)?,
     });
     s.dimension_defaults = Some(dims);
@@ -240,17 +264,26 @@ fn font_ref(
 ) -> Option<(Option<usize>, usize)> {
     let tag = u16le(d, at)?;
     let (new, body, slot) = match tag {
-        0 => return Some((None, at + 2)),
-        0xFFFF => (true, at + 6 + u16le(d, at + 4)? as usize, None),
+        0 => return Some((None, at.saturating_add(2))),
+        0xFFFF => (
+            true,
+            at.saturating_add(6)
+                .saturating_add(u16le(d, at.saturating_add(4))? as usize),
+            None,
+        ),
         0x7FFF => {
-            let v = u32le(d, at + 2)?;
+            let v = u32le(d, at.saturating_add(2))?;
             (
                 v & 0x8000_0000 != 0,
-                at + 6,
+                at.saturating_add(6),
                 Some((v & 0x7FFF_FFFF) as usize),
             )
         }
-        t => (t & 0x8000 != 0, at + 2, Some((t & 0x7FFF) as usize)),
+        t => (
+            t & 0x8000 != 0,
+            at.saturating_add(2),
+            Some((t & 0x7FFF) as usize),
+        ),
     };
     if !new {
         let idx = slot
@@ -266,20 +299,23 @@ fn font_ref(
         return Some((idx, body));
     }
     // inline: 3 zero bytes, the name, then bold, italic, u32 size, u8, f64
-    let name = mfc_str_at(d, body + 3, budget)?;
-    let j = mfc_str_end_at(d, body + 3)?;
-    let t = d.get(j..j + 15)?;
-    let height_in = f64::from_le_bytes(t[7..15].try_into().ok()?);
+    let name = mfc_str_at(d, body.saturating_add(3), budget)?;
+    let j = mfc_str_end_at(d, body.saturating_add(3))?;
+    let t = span(d, j, 15)?;
+    let &[bold, italic, s0, s1, s2, s3, model, ..] = t else {
+        return None;
+    };
+    let height_in = f64::from_le_bytes(t.get(7..15)?.try_into().ok()?);
     s.fonts.push(Font {
         twin: Twin::new(height_in, height_in / INCH),
         family: name,
-        bold: t[0] != 0,
-        italic: t[1] != 0,
-        size_pt: u32::from_le_bytes([t[2], t[3], t[4], t[5]]),
-        model_height: t[6] != 0,
+        bold: bold != 0,
+        italic: italic != 0,
+        size_pt: u32::from_le_bytes([s0, s1, s2, s3]),
+        model_height: model != 0,
         height_m: height_in / INCH,
     });
-    Some((Some(s.fonts.len() - 1), j + 15))
+    Some((Some(s.fonts.len().checked_sub(1)?), j.saturating_add(15)))
 }
 
 /// The camera of a file of `release`: the body at `body` and the tail at
@@ -313,15 +349,17 @@ fn document_view(
 ) -> Option<(Camera, RenderingOptions, usize)> {
     budget.charge(d.len()).ok()?;
     let i = d.windows(7).position(|w| w == b"CCamera")?;
-    let body = i + 7;
-    let after = body + 137;
-    let desc = mfc_str_at(d, after + 2, budget)?;
-    let tail = mfc_str_end_at(d, after + 2)?;
+    let body = i.saturating_add(7);
+    let after = body.saturating_add(137);
+    let desc = mfc_str_at(d, after.saturating_add(2), budget)?;
+    let tail = mfc_str_end_at(d, after.saturating_add(2))?;
     // The block follows the camera tail and its preamble, which before
     // release 2017 is the attribute pointer alone (§14, 2016). Releases 6 to
     // 2016 are still read at release 2017's offset, a byte late.
     let preamble = if release.camera_tail_len() < 33 { 2 } else { 3 };
-    let base = tail + release.camera_tail_len() + preamble;
+    let base = tail
+        .saturating_add(release.camera_tail_len())
+        .saturating_add(preamble);
     Some((
         camera_in(d, body, tail, desc, release)?,
         RenderingOptions::from_2017(d, base)?,
@@ -333,18 +371,19 @@ fn document_view(
 /// file: three zero bytes, a plausible UNIX time, a byte, then two strings.
 fn document_shadow(d: &[u8], budget: &Budget) -> Option<(ShadowInfo, usize)> {
     budget.charge(d.len()).ok()?;
-    let mut i = 0;
-    while i + 12 <= d.len() && budget.spent().is_none() {
-        if d[i..i + 3] == [0, 0, 0]
-            && d[i + 8..i + 11] == [0xff, 0xfe, 0xff]
-            && u32le(d, i + 3).is_some_and(|t| (1_000_000_000..3_000_000_000).contains(&t))
+    let mut i: usize = 0;
+    while i.saturating_add(12) <= d.len() && budget.spent().is_none() {
+        if le_bytes::<3>(d, i) == Some([0, 0, 0])
+            && le_bytes::<3>(d, i.saturating_add(8)) == Some([0xff, 0xfe, 0xff])
+            && u32le(d, i.saturating_add(3))
+                .is_some_and(|t| (1_000_000_000..3_000_000_000).contains(&t))
         {
             let found = shadow_at(d, i, budget);
             if found.is_some() {
                 return found;
             }
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     None
 }
@@ -352,19 +391,19 @@ fn document_shadow(d: &[u8], budget: &Budget) -> Option<(ShadowInfo, usize)> {
 /// The shadow record at `i` and its end (§10.9). `displayed` is not part
 /// of the record; the caller sets it.
 fn shadow_at(d: &[u8], i: usize, budget: &Budget) -> Option<(ShadowInfo, usize)> {
-    let time = u32le(d, i + 3)?;
-    let city = mfc_str_at(d, i + 8, budget)?;
-    let j = mfc_str_end_at(d, i + 8)?;
+    let time = u32le(d, i.saturating_add(3))?;
+    let city = mfc_str_at(d, i.saturating_add(8), budget)?;
+    let j = mfc_str_end_at(d, i.saturating_add(8))?;
     let country = mfc_str_at(d, j, budget)?;
     let j = mfc_str_end_at(d, j)?;
     let longitude = f64le(d, j)?;
-    let latitude = f64le(d, j + 8)?;
-    let tz_offset_h = f64le(d, j + 16)?;
+    let latitude = f64le(d, j.saturating_add(8))?;
+    let tz_offset_h = f64le(d, j.saturating_add(16))?;
     if !(-181.0..=181.0).contains(&longitude) || !(-91.0..=91.0).contains(&latitude) {
         return None;
     }
-    let k = j + 48; // after the north vector
-    let b = d.get(k..k + 14)?;
+    let k = j.saturating_add(48); // after the north vector
+    let b = le_bytes::<14>(d, k)?;
     Some((
         ShadowInfo {
             time,
@@ -380,11 +419,15 @@ fn shadow_at(d: &[u8], i: usize, budget: &Budget) -> Option<(ShadowInfo, usize)>
             light: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
             dark: u32::from_le_bytes([b[8], b[9], b[10], b[11]]),
             use_sun_for_shading: b[12] != 0,
-            daylight_saving: d.get(i + 7).is_some_and(|x| *x != 0),
-            north: [f64le(d, j + 24)?, f64le(d, j + 32)?, f64le(d, j + 40)?],
+            daylight_saving: d.get(i.saturating_add(7)).is_some_and(|x| *x != 0),
+            north: [
+                f64le(d, j.saturating_add(24))?,
+                f64le(d, j.saturating_add(32))?,
+                f64le(d, j.saturating_add(40))?,
+            ],
             north_displayed: b[0] != 0,
         },
-        k + 14,
+        k.saturating_add(14),
     ))
 }
 
@@ -415,16 +458,16 @@ enum WmEntry {
 fn object_ref(d: &[u8], at: usize) -> Option<(bool, usize)> {
     let tag = u16le(d, at)?;
     Some(match tag {
-        0 => (false, at + 2),
+        0 => (false, at.saturating_add(2)),
         0xFFFF => {
-            let n = u16le(d, at + 4)? as usize;
-            (true, at + 6 + n)
+            let n = u16le(d, at.saturating_add(4))? as usize;
+            (true, at.saturating_add(6).saturating_add(n))
         }
         0x7FFF => {
-            let v = u32le(d, at + 2)?;
-            (v & 0x8000_0000 != 0, at + 6)
+            let v = u32le(d, at.saturating_add(2))?;
+            (v & 0x8000_0000 != 0, at.saturating_add(6))
         }
-        t => (t & 0x8000 != 0, at + 2),
+        t => (t & 0x8000 != 0, at.saturating_add(2)),
     })
 }
 
@@ -435,9 +478,9 @@ fn watermark_bodies(d: &[u8], budget: &Budget) -> Vec<(usize, Watermark)> {
     if budget.charge(d.len()).is_err() {
         return out;
     }
-    let mut i = 0;
-    while i + 8 <= d.len() && budget.spent().is_none() {
-        if d[i..i + 7] == [0, 0, 0, 0, 0xff, 0xfe, 0xff] {
+    let mut i: usize = 0;
+    while i.saturating_add(8) <= d.len() && budget.spent().is_none() {
+        if le_bytes::<7>(d, i) == Some([0, 0, 0, 0, 0xff, 0xfe, 0xff]) {
             if let Some((w, end)) = watermark_at(d, i, false, budget) {
                 if budget.reserve_of::<(usize, Watermark)>(1).is_err() {
                     break;
@@ -447,32 +490,41 @@ fn watermark_bodies(d: &[u8], budget: &Budget) -> Vec<(usize, Watermark)> {
                 continue;
             }
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     // Watermarks of the same image share one image object (§10.8): a
     // watermark that refers back takes the bytes of the watermark before
     // it that was loaded from the same file.
     let mut last: HashMap<String, usize> = HashMap::new();
     for k in 0..out.len() {
-        let held = last.get(&out[k].1.source_file).copied();
-        match (out[k].1.image_bytes.is_some(), held) {
+        let Some((_, w)) = out.get(k) else {
+            break;
+        };
+        let held = last.get(&w.source_file).copied();
+        match (w.image_bytes.is_some(), held) {
             (true, Some(_)) => {
-                if let Some(at) = last.get_mut(&out[k].1.source_file) {
+                if let Some(at) = last.get_mut(&w.source_file) {
                     *at = k;
                 }
             }
             (true, None) => {
-                let name = &out[k].1.source_file;
-                let row = name.len() + size_of::<(String, usize)>();
+                let row = w
+                    .source_file
+                    .len()
+                    .saturating_add(size_of::<(String, usize)>());
                 if budget.reserve(row).is_err() {
                     break;
                 }
-                last.insert(name.clone(), k);
+                last.insert(w.source_file.clone(), k);
             }
             (false, Some(j)) => {
-                let image = out[j].1.image_bytes.as_deref();
+                let image = out.get(j).and_then(|(_, b)| b.image_bytes.as_deref());
                 match copied(image, budget) {
-                    Some(image) => out[k].1.image_bytes = image,
+                    Some(image) => {
+                        if let Some((_, slot)) = out.get_mut(k) {
+                            slot.image_bytes = image;
+                        }
+                    }
                     None => break,
                 }
             }
@@ -499,13 +551,13 @@ fn watermark_at(
     background: bool,
     budget: &Budget,
 ) -> Option<(Watermark, usize)> {
-    let source_file = mfc_str_at(d, i + 4, budget)?;
-    let j = mfc_str_end_at(d, i + 4)?;
+    let source_file = mfc_str_at(d, i.saturating_add(4), budget)?;
+    let j = mfc_str_end_at(d, i.saturating_add(4))?;
     let time = u32le(d, j)?;
-    let position = u32le(d, j + 4)?;
-    let b = d.get(j + 8..j + 13)?;
-    let blend = f64le(d, j + 13)?;
-    let scale = f64le(d, j + 21)?;
+    let position = u32le(d, j.saturating_add(4))?;
+    let b = le_bytes::<5>(d, j.saturating_add(8))?;
+    let blend = f64le(d, j.saturating_add(13))?;
+    let scale = f64le(d, j.saturating_add(21))?;
     if source_file.is_empty()
         || !(1_000_000_000..3_000_000_000).contains(&time)
         || position > 8
@@ -515,15 +567,16 @@ fn watermark_at(
     {
         return None;
     }
-    let name = mfc_str_at(d, j + 29, budget)?;
-    let k = mfc_str_end_at(d, j + 29)?;
+    let name = mfc_str_at(d, j.saturating_add(29), budget)?;
+    let k = mfc_str_end_at(d, j.saturating_add(29))?;
     let (new, body) = object_ref(d, k)?;
     // An inline CDib (§8.2): subtype u32, length u32, payload.
     let (end, image_bytes) = if new {
-        let len = u32le(d, body + 4)? as usize;
+        let len = u32le(d, body.saturating_add(4))? as usize;
+        let data = body.saturating_add(8);
         (
-            body + 8 + len,
-            copied(d.get(body + 8..body + 8 + len), budget)?,
+            data.saturating_add(len),
+            copied(d.get(data..data.saturating_add(len)), budget)?,
         )
     } else {
         (body, None)
@@ -557,18 +610,21 @@ fn style_records(d: &[u8], budget: &Budget) -> Vec<StyleRec> {
     if budget.charge(d.len()).is_err() {
         return out;
     }
-    let mut i = 0;
+    let mut i: usize = 0;
     // Preamble: null attribute pointer + pid field (mask 0 on authored
     // files; third-party styles carry pids), then GUID, empty string,
     // u32 3, name.
-    while i + 30 <= d.len() && budget.spent().is_none() {
-        let k = (d[i + 2] & 0x0f).count_ones() as usize;
-        if d[i] == 0
-            && d[i + 1] == 0
-            && d[i + 2] <= 0x0f
-            && d.get(i + 19 + k..i + 27 + k)
-                == Some(&[0xff, 0xfe, 0xff, 0x00, 0x03, 0x00, 0x00, 0x00][..])
-            && d.get(i + 27 + k..i + 30 + k) == Some(&[0xff, 0xfe, 0xff][..])
+    while budget.spent().is_none() {
+        let Some(head) = le_bytes::<30>(d, i) else {
+            break;
+        };
+        let k = (head[2] & 0x0f).count_ones() as usize;
+        let at = |n: usize| i.saturating_add(n).saturating_add(k);
+        if head[0] == 0
+            && head[1] == 0
+            && head[2] <= 0x0f
+            && d.get(at(19)..at(27)) == Some(&[0xff, 0xfe, 0xff, 0x00, 0x03, 0x00, 0x00, 0x00][..])
+            && d.get(at(27)..at(30)) == Some(&[0xff, 0xfe, 0xff][..])
         {
             if let Some(r) = style_at(d, i, budget) {
                 if budget.reserve_of::<StyleRec>(1).is_err() {
@@ -579,35 +635,36 @@ fn style_records(d: &[u8], budget: &Budget) -> Vec<StyleRec> {
                 continue;
             }
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     out
 }
 
 fn style_at(d: &[u8], i: usize, budget: &Budget) -> Option<StyleRec> {
-    let k = (d.get(i + 2)? & 0x0f).count_ones() as usize;
+    let k = (d.get(i.saturating_add(2))? & 0x0f).count_ones() as usize;
     budget.reserve(32).ok()?; // the digits
+    let at = |n: usize| i.saturating_add(n).saturating_add(k);
     let guid: String = d
-        .get(i + 3 + k..i + 19 + k)?
+        .get(at(3)..at(19))?
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let name = mfc_str_at(d, i + 27 + k, budget)?;
-    let j = mfc_str_end_at(d, i + 27 + k)?;
+    let name = mfc_str_at(d, at(27), budget)?;
+    let j = mfc_str_end_at(d, at(27))?;
     let description = mfc_str_at(d, j, budget)?;
     let mut j = mfc_str_end_at(d, j)?;
     let n = u32le(d, j)?;
     if !(10..200).contains(&n) {
         return None;
     }
-    j += 4;
+    j = j.saturating_add(4);
     let mut settings = RenderingOptions::default();
     let mut list = Vec::new();
     let mut strokes = None;
     for _ in 0..n {
         let key = u32le(d, j)?;
-        let count = u32le(d, j + 4)? as usize;
-        j += 8;
+        let count = u32le(d, j.saturating_add(4))? as usize;
+        j = j.saturating_add(8);
         budget.charge(1).ok()?;
         if key == crate::stream_file::ITEM_STROKES {
             // Two f64 (the count is 2), u32, u8, u32, u32 variants, the
@@ -615,36 +672,39 @@ fn style_at(d: &[u8], i: usize, budget: &Budget) -> Option<StyleRec> {
             if count != 2 {
                 return None;
             }
-            let (dropout_length, fade_factor) = (f64le(d, j)?, f64le(d, j + 8)?);
-            let width = u32le(d, j + 16)?;
-            let halo = *d.get(j + 20)? != 0;
-            let halo_length = u32le(d, j + 21)?;
-            let variants = u32le(d, j + 25)?;
-            let nl = u32le(d, j + 29)? as usize;
+            let (dropout_length, fade_factor) = (f64le(d, j)?, f64le(d, j.saturating_add(8))?);
+            let width = u32le(d, j.saturating_add(16))?;
+            let halo = *d.get(j.saturating_add(20))? != 0;
+            let halo_length = u32le(d, j.saturating_add(21))?;
+            let variants = u32le(d, j.saturating_add(25))?;
+            let nl = u32le(d, j.saturating_add(29))? as usize;
             if nl > 64 {
                 return None;
             }
-            j += 33;
+            j = j.saturating_add(33);
             budget.reserve_of::<u32>(nl).ok()?;
             let lengths = (0..nl)
-                .map(|k| u32le(d, j + 4 * k))
+                .map(|k| u32le(d, j.saturating_add(k.saturating_mul(4))))
                 .collect::<Option<Vec<_>>>()?;
-            j += 4 * nl;
+            j = j.saturating_add(nl.saturating_mul(4));
             let ni = u32le(d, j)? as usize;
             if ni > 4096 {
                 return None;
             }
-            j += 4;
+            j = j.saturating_add(4);
             let mut images = Vec::new();
             for _ in 0..ni {
                 budget.charge(1).ok()?;
                 let (inline, body) = object_ref(d, j)?;
                 if inline {
                     let subtype = u32le(d, body)?;
-                    let len = u32le(d, body + 4)? as usize;
+                    let len = u32le(d, body.saturating_add(4))? as usize;
                     budget.reserve_of::<Vec<u8>>(1).ok()?;
-                    images.push(copied(d.get(body + 8..body + 8 + len), budget)??);
-                    j = body + 8 + len + if subtype == 1 { 4 } else { 0 };
+                    let data = body.saturating_add(8);
+                    images.push(copied(d.get(data..data.saturating_add(len)), budget)??);
+                    j = data
+                        .saturating_add(len)
+                        .saturating_add(if subtype == 1 { 4 } else { 0 });
                 } else {
                     j = body;
                 }
@@ -693,13 +753,13 @@ fn style_at(d: &[u8], i: usize, budget: &Budget) -> Option<StyleRec> {
                 7 => (RoKind::F64, 8),
                 _ => return None,
             };
-            let raw = d.get(j + 4..j + 4 + size)?;
+            let raw = span(d, j.saturating_add(4), size)?;
             let v = match RO_FIELDS.iter().find(|f| f.item == Some(key)) {
                 Some(f) if f.kind == RoKind::Rgba => RoValue::Rgba(raw.try_into().ok()?),
                 _ => RoValue::decode(kind, raw)?,
             };
             settings.set_item(key, v);
-            j += 4 + size;
+            j = j.saturating_add(4).saturating_add(size);
         }
     }
     Some(StyleRec {
@@ -742,7 +802,9 @@ fn styles_of(
     // watermark bodies outside the record itself.
     let resolve = |r: &StyleRec| -> Option<Vec<Watermark>> {
         let before = bodies.partition_point(|(at, _)| *at < r.at);
-        let within = bodies.partition_point(|(at, _)| *at < r.end) - before;
+        let within = bodies
+            .partition_point(|(at, _)| *at < r.end)
+            .saturating_sub(before);
         let mut k = 0;
         let mut background = true;
         let mut out = Vec::new();
@@ -765,13 +827,17 @@ fn styles_of(
                 }
                 WmEntry::Model => background = false,
                 WmEntry::Back => {
-                    let at = if k < before { k } else { k + within };
+                    let at = if k < before {
+                        k
+                    } else {
+                        k.saturating_add(within)
+                    };
                     if let Some((_, w)) = bodies.get(at) {
                         let mut w = watermark_copy(w, budget)?;
                         w.background = background;
                         out.push(w);
                     }
-                    k += 1;
+                    k = k.saturating_add(1);
                 }
             }
         }
@@ -787,7 +853,12 @@ fn styles_of(
         }
         budget.reserve_of::<Style>(1).ok()?;
         budget
-            .copy(r.name.len() + r.description.len() + r.guid.len())
+            .copy(
+                r.name
+                    .len()
+                    .saturating_add(r.description.len())
+                    .saturating_add(r.guid.len()),
+            )
             .ok()?;
         if let Some(st) = &r.strokes {
             budget.reserve_of::<u32>(st.lengths.len()).ok()?;
@@ -815,7 +886,12 @@ fn watermark_copy(w: &Watermark, budget: &Budget) -> Option<Watermark> {
     let image = w.image_bytes.as_ref().map_or(0, Vec::len);
     budget.reserve_of::<Watermark>(1).ok()?;
     budget
-        .copy(w.name.len() + w.source_file.len() + image)
+        .copy(
+            w.name
+                .len()
+                .saturating_add(w.source_file.len())
+                .saturating_add(image),
+        )
         .ok()?;
     Some(w.clone())
 }
@@ -849,14 +925,17 @@ fn ref_slots(d: &[u8], at: usize, budget: &Budget) -> Option<(Vec<usize>, usize)
     }
     budget.charge(n as usize).ok()?;
     budget.reserve_of::<usize>(n as usize).ok()?;
-    let mut i = at + 4;
+    let mut i = at.saturating_add(4);
     let mut slots = Vec::with_capacity(n as usize);
     for _ in 0..n {
         let tag = u16le(d, i)?;
         let (slot, next) = if tag == 0x7FFF {
-            ((u32le(d, i + 2)? & 0x7FFF_FFFF) as usize, i + 6)
+            (
+                (u32le(d, i.saturating_add(2))? & 0x7FFF_FFFF) as usize,
+                i.saturating_add(6),
+            )
         } else {
-            ((tag & 0x7FFF) as usize, i + 2)
+            ((tag & 0x7FFF) as usize, i.saturating_add(2))
         };
         slots.push(slot);
         i = next;
@@ -885,7 +964,7 @@ impl Scenes<'_> {
         let (d, budget) = (self.d, self.budget);
         let mut out = Vec::new();
         let paid = budget
-            .charge(d.len() + self.layer_slots.len())
+            .charge(d.len().saturating_add(self.layer_slots.len()))
             .and_then(|()| budget.reserve_of::<(usize, usize)>(self.layer_slots.len()));
         if paid.is_err() {
             return out;
@@ -899,13 +978,17 @@ impl Scenes<'_> {
         // A page preamble: null attribute pointer, pid mask, pid bytes (§5.1;
         // mask 0 on authored files, a pid on third-party models), then the
         // name string marker.
-        let mut i = 0;
-        while i + 6 <= d.len() && budget.spent().is_none() {
-            let k = (d[i + 2] & 0x0f).count_ones() as usize;
-            if d[i] == 0
-                && d[i + 1] == 0
-                && d[i + 2] <= 0x0f
-                && d.get(i + 3 + k..i + 6 + k) == Some(&[0xff, 0xfe, 0xff][..])
+        let mut i: usize = 0;
+        while budget.spent().is_none() {
+            let Some(head) = le_bytes::<6>(d, i) else {
+                break;
+            };
+            let k = (head[2] & 0x0f).count_ones() as usize;
+            let at = |n: usize| i.saturating_add(n).saturating_add(k);
+            if head[0] == 0
+                && head[1] == 0
+                && head[2] <= 0x0f
+                && d.get(at(3)..at(6)) == Some(&[0xff, 0xfe, 0xff][..])
                 && viewpage_tag_before(d, i)
             {
                 if let Some((s, end, flag)) = scene_at(self, i, &layers) {
@@ -917,7 +1000,7 @@ impl Scenes<'_> {
                     continue;
                 }
             }
-            i += 1;
+            i = i.saturating_add(1);
         }
         out
     }
@@ -939,7 +1022,9 @@ fn scene_at(
         budget,
         ..
     } = of;
-    let pre = i + 3 + (d.get(i + 2)? & 0x0f).count_ones() as usize;
+    let pre = i
+        .saturating_add(3)
+        .saturating_add((d.get(i.saturating_add(2))? & 0x0f).count_ones() as usize);
     let name = mfc_str_at(d, pre, budget)?;
     let j = mfc_str_end_at(d, pre)?;
     let description = mfc_str_at(d, j, budget)?;
@@ -948,7 +1033,7 @@ fn scene_at(
     if flags > 0xFFFF {
         return None;
     }
-    j += 4;
+    j = j.saturating_add(4);
     let saved = SceneProperties(flags);
     let mut camera = None;
     if flags & 1 != 0 {
@@ -956,34 +1041,37 @@ fn scene_at(
             return None;
         }
         let (_, body) = object_ref(d, j)?;
-        let after = body + 137;
-        let desc = mfc_str_at(d, after + 2, budget)?;
-        let tail = mfc_str_end_at(d, after + 2)?;
+        let after = body.saturating_add(137);
+        let desc = mfc_str_at(d, after.saturating_add(2), budget)?;
+        let tail = mfc_str_end_at(d, after.saturating_add(2))?;
         camera = Some(camera_in(d, body, tail, desc, release)?);
-        j = tail + release.camera_tail_len();
+        j = tail.saturating_add(release.camera_tail_len());
     }
     let mut rendering = None;
     let mut style = None;
     let mut scene_displayed = None;
     if flags & 2 != 0 {
-        if d.get(j..j + 3)? != [0, 0, 0] {
+        if le_bytes::<3>(d, j)? != [0, 0, 0] {
             return None;
         }
         budget.charge(RO_FIELDS.len()).ok()?;
-        rendering = Some(RenderingOptions::from_2017(d, j + 3)?);
-        scene_displayed = d.get(j + 3 + 27).map(|&b| b != 0);
-        j += 3 + 206;
+        rendering = Some(RenderingOptions::from_2017(d, j.saturating_add(3))?);
+        scene_displayed = d
+            .get(j.saturating_add(3).saturating_add(27))
+            .map(|&b| b != 0);
+        // Three zero bytes and the 206-byte options block.
+        j = j.saturating_add(209);
         let (new, body) = object_ref(d, j)?;
         if new {
             let k = style_recs.binary_search_by_key(&body, |r| r.at).ok()?;
-            let r = &style_recs[k];
+            let r = style_recs.get(k)?;
             budget.copy(r.name.len()).ok()?;
             style = Some(r.name.clone());
             j = r.end;
         } else {
-            if styles.len() == 1 {
-                budget.copy(styles[0].name.len()).ok()?;
-                style = Some(styles[0].name.clone());
+            if let [only] = styles {
+                budget.copy(only.name.len()).ok()?;
+                style = Some(only.name.clone());
             }
             j = body;
         }
@@ -998,17 +1086,21 @@ fn scene_at(
     let mut axes = None;
     if flags & 8 != 0 {
         let v = |o: usize| -> Option<[f64; 3]> {
-            Some([f64le(d, o)?, f64le(d, o + 8)?, f64le(d, o + 16)?])
+            Some([
+                f64le(d, o)?,
+                f64le(d, o.saturating_add(8))?,
+                f64le(d, o.saturating_add(16))?,
+            ])
         };
-        let o = v(j + 13)?;
+        let o = v(j.saturating_add(13))?;
         axes = Some(Axes {
             twin: Twin::new(o, m3(o)),
             origin_m: m3(o),
-            x: v(j + 37)?,
-            y: v(j + 61)?,
-            z: v(j + 85)?,
+            x: v(j.saturating_add(37))?,
+            y: v(j.saturating_add(61))?,
+            z: v(j.saturating_add(85))?,
         });
-        j += 110;
+        j = j.saturating_add(110);
     }
     let mut hidden_entities = Vec::new();
     let mut hidden_layers = Vec::new();
@@ -1042,10 +1134,12 @@ fn scene_at(
     // u8 (1), the PNG length and the PNG; `01 00` and `00 00` by nothing
     // (the reference that follows the last scene is the document's
     // selected scene, not a thumbnail).
-    let (match_photo, a) = photo_at(d, j + 17, budget)?;
-    let mut end = a + 2;
-    if d.get(a..a + 2)? == [1, 1] {
-        end = a + 7 + u32le(d, a + 3)? as usize;
+    let (match_photo, a) = photo_at(d, j.saturating_add(17), budget)?;
+    let mut end = a.saturating_add(2);
+    if span(d, a, 2)? == [1, 1] {
+        end = a
+            .saturating_add(7)
+            .saturating_add(u32le(d, a.saturating_add(3))? as usize);
     }
     let (saved, stream_flags) = SceneProperties::of_stream_word(saved.0, release);
     Some((
@@ -1068,9 +1162,9 @@ fn scene_at(
         },
         end,
         // A scene with `01 01` holds its image.
-        d.get(a..a + 2)
+        span(d, a, 2)
             .filter(|b| release.scene_has_thumbnail() && *b != [1, 1])
-            .map(|b| b[0]),
+            .and_then(|b| b.first().copied()),
     ))
 }
 
@@ -1088,37 +1182,51 @@ fn photo_at(d: &[u8], at: usize, budget: &Budget) -> Option<(Option<MatchPhoto>,
         return None;
     }
     let mask = *d.get(p)?;
-    let p = p + 1 + (mask & 0x0F).count_ones() as usize;
+    let p = p
+        .saturating_add(1)
+        .saturating_add((mask & 0x0F).count_ones() as usize);
     let path = mfc_str_at(d, p, budget)?;
-    let q = mfc_str_end_at(d, p)? + 4;
+    let q = mfc_str_end_at(d, p)?.saturating_add(4);
     // The image, an inline CDib: subtype, length, bytes, and a quality
     // after a JPEG.
     let (inline, r) = object_ref(d, q)?;
     let (image, r) = if inline {
         let subtype = u32le(d, r)?;
-        let n = u32le(d, r + 4)? as usize;
-        let bytes = copied(d.get(r + 8..r + 8 + n), budget)??;
-        (bytes, r + 8 + n + if subtype == 1 { 4 } else { 0 })
+        let n = u32le(d, r.saturating_add(4))? as usize;
+        let data = r.saturating_add(8);
+        let bytes = copied(d.get(data..data.saturating_add(n)), budget)??;
+        (
+            bytes,
+            data.saturating_add(n)
+                .saturating_add(if subtype == 1 { 4 } else { 0 }),
+        )
     } else {
         (Vec::new(), r)
     };
     let width = u32le(d, r)?;
-    let height = u32le(d, r + 4)?;
-    let time = u32le(d, r + 12)?;
-    let scale = f64le(d, r + 17)?;
-    let n = u32le(d, r + 25)? as usize;
+    let height = u32le(d, r.saturating_add(4))?;
+    let time = u32le(d, r.saturating_add(12))?;
+    let scale = f64le(d, r.saturating_add(17))?;
+    let n = u32le(d, r.saturating_add(25))? as usize;
     if n > 64 {
         return None;
     }
     budget.reserve_of::<[f64; 3]>(n).ok()?;
     let points = (0..n)
         .map(|k| {
-            let o = r + 29 + 24 * k;
-            Some([f64le(d, o)?, f64le(d, o + 8)?, f64le(d, o + 16)?])
+            let o = r.saturating_add(29).saturating_add(k.saturating_mul(24));
+            Some([
+                f64le(d, o)?,
+                f64le(d, o.saturating_add(8))?,
+                f64le(d, o.saturating_add(16))?,
+            ])
         })
         .collect::<Option<Vec<_>>>()?;
-    let end = r + 29 + 24 * n + 36;
-    d.get(end - 1)?;
+    let end = r
+        .saturating_add(29)
+        .saturating_add(n.saturating_mul(24))
+        .saturating_add(36);
+    d.get(end.saturating_sub(1))?;
     Some((
         Some(MatchPhoto {
             path,
@@ -1208,13 +1316,16 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17, budget: &Budget) -> 
             _ => None,
         },
     };
-    let path_len = |path: &[Child]| path.len() * size_of::<u32>();
+    let path_len = |path: &[Child]| path.len().saturating_mul(size_of::<u32>());
     for e in map {
         match e {
             Slot::Object(Entity::Text { pid, body: t }) => {
                 budget.reserve_of::<Text>(1)?;
                 budget.copy(
-                    t.content.len() + path_len(&t.anchor_path) + path_len(&t.anchor_second_path),
+                    t.content
+                        .len()
+                        .saturating_add(path_len(&t.anchor_path))
+                        .saturating_add(path_len(&t.anchor_second_path)),
                 )?;
                 let leader_kind = match t.leader {
                     1 => Leader::ViewBased,
@@ -1289,7 +1400,7 @@ pub(crate) fn annotations(map: &[Slot], s: &mut Settings17, budget: &Budget) -> 
                 budget.reserve_of::<Dimension>(1)?;
                 let paths = dm.paths.iter().chain(dm.seconds.iter().map(|(_, p)| p));
                 let paths: usize = paths.map(|p| path_len(p)).sum();
-                budget.copy(dm.text_override.len() + paths)?;
+                budget.copy(dm.text_override.len().saturating_add(paths))?;
                 s.dimensions.push(Dimension {
                     twin: Twin::new(dm.offset, dm.offset / INCH),
                     pid: *pid,

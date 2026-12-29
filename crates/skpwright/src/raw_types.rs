@@ -68,6 +68,16 @@ impl Default for Definition {
 
 impl Definition {
     /// The stored point in inches: as set, else converted from the meters.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn point_in(&self) -> [f64; 3] {
         self.twin.inches_of(self.point_m, inch)
     }
@@ -287,6 +297,16 @@ impl Default for Arc {
 
 impl Arc {
     /// The center in inches: as set, else converted from the meters.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn center_in(&self) -> [f64; 3] {
         self.twins.center.inches_of(self.center_m, inch_v)
     }
@@ -300,6 +320,16 @@ impl Arc {
     }
 
     /// The x axis in inches: as set, else converted from the meters.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn x_axis_in(&self) -> [f64; 3] {
         self.twins.x_axis.inches_of(self.x_axis_m, inch_v)
     }
@@ -313,6 +343,16 @@ impl Arc {
     }
 
     /// The y axis in inches: as set, else converted from the meters.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn y_axis_in(&self) -> [f64; 3] {
         self.twins.y_axis.inches_of(self.y_axis_m, inch_v)
     }
@@ -326,6 +366,16 @@ impl Arc {
     }
 
     /// The radius in inches: as set, else converted from the meters.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn radius_in(&self) -> f64 {
         self.twins.radius.inches_of(self.radius_m, inch_v)
     }
@@ -385,6 +435,16 @@ impl Default for GuidePoint {
 
 impl GuidePoint {
     /// The point in inches: as set, else converted from the meters.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn point_in(&self) -> [f64; 3] {
         self.twins.point.inches_of(self.point_m, inch_v)
     }
@@ -398,6 +458,16 @@ impl GuidePoint {
     }
 
     /// The anchor in inches: as set, else converted from the meters.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn anchor_in(&self) -> [f64; 3] {
         self.twins.anchor.inches_of(self.anchor_m, inch_v)
     }
@@ -451,6 +521,16 @@ impl Default for Polyline {
 
 impl Polyline {
     /// The points in inches: each as set, else converted from the meters.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn points_in(&self) -> Vec<[f64; 3]> {
         self.twin.inches_of(&self.points_m, inch)
     }
@@ -560,6 +640,16 @@ impl Default for Guide {
 
 impl Guide {
     /// The point in inches: as set, else converted from the meters.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn point_in(&self) -> [f64; 3] {
         self.twin.inches_of(self.point_m, inch)
     }

@@ -12,6 +12,17 @@
 //! object through the archive writer (`docs/WRITING.md`), and the result
 //! takes the same in-place edits.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::Note;
 use std::collections::{HashMap, HashSet};
 
@@ -332,7 +343,7 @@ impl StreamDocument {
     fn put(&mut self, at: usize, bytes: &[u8]) -> Result<(), Error> {
         let slot = self
             .bytes
-            .get_mut(at..at + bytes.len())
+            .get_mut(at..at.saturating_add(bytes.len()))
             .ok_or_else(|| Error::truncated(format!("field at {at:#x} lies outside the file")))?;
         slot.copy_from_slice(bytes);
         Ok(())
@@ -372,7 +383,7 @@ impl StreamDocument {
                 return Err(Error::invalid_input(format!("entity {pid} is a vertex")))
             }
         };
-        self.put(at + 2, &[hidden as u8])
+        self.put(at.saturating_add(2), &[hidden as u8])
     }
 
     /// Set a solid material's color and opacity (0–1) by name (§8.1):
@@ -393,7 +404,10 @@ impl StreamDocument {
         })?;
         let alpha = crate::stream_build::alpha_byte(opacity);
         self.put(at, &[rgb[0], rgb[1], rgb[2], alpha])?;
-        self.put(at + 16, &(1.0 - opacity.clamp(0.0, 1.0)).to_le_bytes())?;
-        self.put(at + 24, &[(opacity < 1.0) as u8])
+        self.put(
+            at.saturating_add(16),
+            &(1.0 - opacity.clamp(0.0, 1.0)).to_le_bytes(),
+        )?;
+        self.put(at.saturating_add(24), &[(opacity < 1.0) as u8])
     }
 }

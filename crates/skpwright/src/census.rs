@@ -59,6 +59,17 @@
 //! their table. A tag of unknown type is an [`LeafValue::Int`] up to 8
 //! bytes (little-endian, unsigned) and [`LeafValue::Bytes`] past that.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -188,7 +199,7 @@ fn bytes_value(b: &[u8]) -> LeafValue {
 }
 
 fn hex(b: &[u8]) -> String {
-    let mut s = String::with_capacity(2 * b.len());
+    let mut s = String::with_capacity(b.len().saturating_mul(2));
     for x in b {
         let _ = write!(s, "{x:02x}");
     }
@@ -467,7 +478,7 @@ pub(crate) fn slot_map(built: &File17, slots: &HashMap<u32, u32>) -> IdMap {
         if let Ptr::New(o) = p {
             let pid = o.body.pre().map_or(0, |x| x.pid);
             if let (true, Some(&slot)) = (pid != 0, slots.get(&o.id)) {
-                map.insert(LOCAL + (pid & 0x7FFF_FFFF), LOCAL + (slot & 0x7FFF_FFFF));
+                map.insert(LOCAL | (pid & 0x7FFF_FFFF), LOCAL | (slot & 0x7FFF_FFFF));
             }
             for q in crate::stream_file::body_ptrs(&mut o.body) {
                 visit(q, slots, map);
@@ -500,7 +511,8 @@ fn stream_leaves(bytes: &[u8], numbering: &IdMap, sink: &mut dyn FnMut(Leaf)) ->
 fn identities(f: &File17, pid_of: &HashMap<u32, u32>, numbering: &IdMap) -> HashMap<u32, u32> {
     let mut count: HashMap<u32, u32> = HashMap::new();
     for &pid in pid_of.values().filter(|&&p| p != 0) {
-        *count.entry(pid).or_default() += 1;
+        let n = count.entry(pid).or_default();
+        *n = n.saturating_add(1);
     }
     let mut s = Stream::new(
         f,
@@ -831,15 +843,15 @@ fn struct_name(b: &Body) -> &'static str {
 }
 
 fn le_f64(b: &[u8], at: usize) -> f64 {
-    b.get(at..at + 8)
-        .and_then(|s| s.try_into().ok())
-        .map_or(0.0, f64::from_le_bytes)
+    b.get(at..)
+        .and_then(|s| s.first_chunk())
+        .map_or(0.0, |c| f64::from_le_bytes(*c))
 }
 
 fn le_u32(b: &[u8], at: usize) -> u32 {
-    b.get(at..at + 4)
-        .and_then(|s| s.try_into().ok())
-        .map_or(0, u32::from_le_bytes)
+    b.get(at..)
+        .and_then(|s| s.first_chunk())
+        .map_or(0, |c| u32::from_le_bytes(*c))
 }
 
 impl Stream<'_> {
@@ -949,6 +961,7 @@ impl Stream<'_> {
             }
         }
     }
+
     fn object(&mut self, o: &Obj) {
         let id = match &self.walk {
             Walk::Emit { ident, .. } => ident.get(&o.id).copied(),
@@ -1040,7 +1053,7 @@ impl Stream<'_> {
         // aspect ratio. The tail: the image width, the two-point byte, the
         // 2D zoom and pan (`Camera::from_2017`).
         self.within("body", |s| {
-            let b = &body[..];
+            let b = body;
             s.floats("eye", &[le_f64(b, 0), le_f64(b, 8), le_f64(b, 16)]);
             s.floats("target", &[le_f64(b, 24), le_f64(b, 32), le_f64(b, 40)]);
             s.floats("up", &[le_f64(b, 48), le_f64(b, 56), le_f64(b, 64)]);
@@ -1054,7 +1067,7 @@ impl Stream<'_> {
         self.int("one", *one);
         self.text("description", description);
         self.within("tail", |s| {
-            let b = &tail[..];
+            let b = tail;
             s.float("image_width", le_f64(b, 0));
             s.int("two_point", b[8]);
             s.float("scale_2d", le_f64(b, 9));
@@ -2161,11 +2174,17 @@ fn folder_owners(tree: &Record) -> HashMap<String, u32> {
             Cow::Borrowed(Record {
                 body: RBody::Kids(kids),
                 ..
-            }) => stack.extend(kids.iter().map(|k| (Cow::Borrowed(k), depth + 1))),
+            }) => stack.extend(
+                kids.iter()
+                    .map(|k| (Cow::Borrowed(k), depth.saturating_add(1))),
+            ),
             Cow::Owned(Record {
                 body: RBody::Kids(kids),
                 ..
-            }) => stack.extend(kids.into_iter().map(|k| (Cow::Owned(k), depth + 1))),
+            }) => stack.extend(
+                kids.into_iter()
+                    .map(|k| (Cow::Owned(k), depth.saturating_add(1))),
+            ),
             _ => {}
         }
     }
@@ -2205,12 +2224,12 @@ const READ_AS_RECORDS: &[u16] = &[
 /// The record `tag` with `payload` read as records, where it tiles.
 fn descend(tag: u16, payload: &[u8]) -> Option<Record> {
     let mut kids = Vec::new();
-    let mut i = 0;
-    while i < payload.len() {
-        let h = payload.get(i..i + 6)?;
-        let t = u16::from_le_bytes([h[0], h[1]]);
-        let len = u32::from_le_bytes([h[2], h[3], h[4], h[5]]) as usize;
-        let body = payload.get(i + 6..(i + 6).checked_add(len)?)?;
+    let mut rest = payload;
+    while !rest.is_empty() {
+        let (&[t0, t1, l0, l1, l2, l3], tail) = rest.split_first_chunk::<6>()?;
+        let t = u16::from_le_bytes([t0, t1]);
+        let len = u32::from_le_bytes([l0, l1, l2, l3]) as usize;
+        let (body, after) = tail.split_at_checked(len)?;
         kids.push(Record::parse(
             t,
             body,
@@ -2218,7 +2237,7 @@ fn descend(tag: u16, payload: &[u8]) -> Option<Record> {
             &mut Vec::new(),
             &crate::budget::Budget::unlimited(),
         ));
-        i += 6 + len;
+        rest = after;
     }
     (!payload.is_empty()).then(|| Record::kids(tag, kids))
 }
@@ -2231,31 +2250,33 @@ const META_CONTAINERS: &[u16] = &[0x0064, 0x0067, 0x0068, 0x0078, 0x00C8, 0x00C9
 /// whose containers are its own. Bytes that do not tile as records are one
 /// leaf.
 fn dat_records(out: &mut dyn Sink, path: &mut String, data: &[u8], depth: usize) {
-    let mut i = 0;
-    while i < data.len() {
+    let mut rest = data;
+    while !rest.is_empty() {
         let n = path.len();
-        let head = data.get(i..i + 6);
-        let len = head.map(|h| u32::from_le_bytes([h[2], h[3], h[4], h[5]]) as usize);
-        let payload = len.and_then(|l| data.get(i + 6..(i + 6).checked_add(l)?));
-        let (Some(h), Some(payload)) = (head, payload) else {
+        let framed = rest
+            .split_first_chunk::<6>()
+            .and_then(|(&[t0, t1, l0, l1, l2, l3], tail)| {
+                let len = u32::from_le_bytes([l0, l1, l2, l3]) as usize;
+                Some((u16::from_le_bytes([t0, t1]), tail.split_at_checked(len)?))
+            });
+        let Some((tag, (payload, after))) = framed else {
             path.push_str("/rest");
             out.push(Leaf {
                 path: path.clone(),
                 owner: None,
-                value: bytes_value(&data[i..]),
+                value: bytes_value(rest),
             });
             path.truncate(n);
             return;
         };
-        let tag = u16::from_le_bytes([h[0], h[1]]);
         let _ = write!(path, "/{tag:04x}");
         if META_CONTAINERS.contains(&tag) && depth < MAX_DEPTH {
-            dat_records(out, path, payload, depth + 1);
+            dat_records(out, path, payload, depth.saturating_add(1));
         } else {
             record_leaf(out, path, tag, payload, None);
         }
         path.truncate(n);
-        i += 6 + payload.len();
+        rest = after;
     }
 }
 
@@ -2264,7 +2285,7 @@ fn dat_records(out: &mut dyn Sink, path: &mut String, data: &[u8], depth: usize)
 fn own_id(r: &Record) -> Option<u32> {
     for k in r.children() {
         match k.tag {
-            0x05DC => return k.get(0x05DE).and_then(|p| p.uint()).map(|v| v as u32),
+            0x05DC => return k.get(0x05DE).and_then(|p| p.uint()).map(low_word),
             0x07D0 | 0x4268 | 0x4A38 | 0x1964 | 0x1388 => return own_id(k),
             _ => {}
         }
@@ -2297,7 +2318,7 @@ fn records(
             match descend(r.tag, b) {
                 Some(d) => {
                     path.truncate(n);
-                    return records(out, path, &d, owner, depth + 1, sets);
+                    return records(out, path, &d, owner, depth.saturating_add(1), sets);
                 }
                 None => record_leaf(out, path, r.tag, b, owner),
             }
@@ -2317,7 +2338,7 @@ fn records(
                         RBody::Kids(_) => None,
                     });
                 let owner = set.map(|h| sets.stand_ins.give("option set", h)).or(owner);
-                records(out, path, k, owner, depth + 1, sets);
+                records(out, path, k, owner, depth.saturating_add(1), sets);
             }
         }
     }
@@ -2377,18 +2398,26 @@ fn kind(tag: u16) -> Kind {
 fn uint(b: &[u8]) -> Option<u64> {
     (b.len() <= 8).then(|| {
         let mut w = [0u8; 8];
-        w[..b.len()].copy_from_slice(b);
+        for (to, from) in w.iter_mut().zip(b) {
+            *to = *from;
+        }
         u64::from_le_bytes(w)
     })
 }
 
+/// The low 32 bits of `v`, which is as far as an id goes.
+fn low_word(v: u64) -> u32 {
+    let [a, b, c, d, ..] = v.to_le_bytes();
+    u32::from_le_bytes([a, b, c, d])
+}
+
 fn id_list(b: &[u8]) -> Option<Vec<u32>> {
     let mut ids = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        let w = b[i] as usize;
-        ids.push(b.get(i + 1..i + 1 + w).and_then(uint)? as u32);
-        i += 1 + w;
+    let mut rest = b;
+    while let Some((&w, tail)) = rest.split_first() {
+        let (id, after) = tail.split_at_checked(w as usize)?;
+        ids.push(low_word(uint(id)?));
+        rest = after;
     }
     Some(ids)
 }
@@ -2399,7 +2428,11 @@ fn record_leaf(out: &mut (impl Sink + ?Sized), path: &str, tag: u16, b: &[u8], o
     match k {
         Kind::Id => {
             if let Some(v) = uint(b) {
-                let ids = if b.is_empty() { vec![] } else { vec![v as u32] };
+                let ids = if b.is_empty() {
+                    vec![]
+                } else {
+                    vec![low_word(v)]
+                };
                 return push(path.to_string(), LeafValue::Ids(ids));
             }
         }
@@ -2534,20 +2567,24 @@ fn xml(
             });
         }
         let close = format!("</{}>", e.name);
-        let inner = match crate::archive_read::tag_end(&e.raw) {
-            Some(gt) if e.raw.ends_with(&close) && gt < e.raw.len() - close.len() => {
-                &e.raw[gt + 1..e.raw.len() - close.len()]
-            }
-            _ => "",
-        };
-        if inner.contains('<') && depth + 1 >= XML_DEPTH {
+        let inner = crate::archive_read::tag_end(&e.raw)
+            .and_then(|gt| e.raw.strip_suffix(&close)?.get(gt.checked_add(1)?..))
+            .unwrap_or("");
+        if inner.contains('<') && depth.saturating_add(1) >= XML_DEPTH {
             out.push(Leaf {
                 path: format!("{path}#deeper"),
                 owner: None,
                 value: bytes_value(inner.as_bytes()),
             });
         } else if inner.contains('<') {
-            xml(out, path, inner, &inner_scope, &this_ns, depth + 1);
+            xml(
+                out,
+                path,
+                inner,
+                &inner_scope,
+                &this_ns,
+                depth.saturating_add(1),
+            );
         } else if !e.text.is_empty() {
             out.push(Leaf {
                 path: format!("{path}#text"),

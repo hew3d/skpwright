@@ -175,6 +175,19 @@ fn instances_and_rows_stay_together() {
 }
 
 #[test]
+fn a_new_section_plane_is_refused_past_the_largest_section_number() {
+    let plane = [0.0, 0.0, 1.0, -1.0];
+    let mut m = Model::new();
+    let first = m.add_section_plane(Entities::Root, plane).unwrap();
+    let mut held = m.section_plane_mut(first).unwrap();
+    held.set_name("Section 18446744073709551615").unwrap();
+    // The next number is past u64::MAX: no name is left, so nothing is added.
+    let refused = m.add_section_plane(Entities::Root, plane).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Limit);
+    assert_eq!(m.section_planes(Entities::Root).count(), 1);
+}
+
+#[test]
 fn a_new_section_plane_is_numbered_past_the_renamed_ones() {
     let plane = [0.0, 0.0, 1.0, -1.0];
     for (renamed, next) in [("Section 50", "51"), ("Section 2", "3"), ("Front", "2")] {

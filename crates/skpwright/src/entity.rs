@@ -6,6 +6,17 @@
 //!
 //! Port of the `r_c*` readers in `tools/skpwalk.py`.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::carchive::{CArchive, Child, SkipRule, Stall};
 
 /// Default [`SkipRule`]s: classes we can DELIMIT but not decode (Phase 0.3
@@ -310,15 +321,38 @@ pub struct Drawn {
 impl Drawn {
     /// From the ten bytes of a drawing base whose pointers are plain
     /// words.
-    pub(crate) fn of(b: &[u8]) -> Drawn {
+    pub(crate) fn of(b: [u8; 10]) -> Drawn {
+        let [m0, m1, hidden, casts, receives, _, _, _, l0, l1] = b;
         Drawn {
-            material: u16::from_le_bytes([b[0], b[1]]),
-            hidden: b[2] != 0,
-            casts_shadows: b[3] != 0,
-            receives_shadows: b[4] != 0,
-            layer: u16::from_le_bytes([b[8], b[9]]),
+            material: u16::from_le_bytes([m0, m1]),
+            hidden: hidden != 0,
+            casts_shadows: casts != 0,
+            receives_shadows: receives != 0,
+            layer: u16::from_le_bytes([l0, l1]),
         }
     }
+}
+
+/// The ten-byte drawing base read at the cursor. A short read is the stall
+/// that [`CArchive::take`] already returns.
+fn drawbase(ar: &mut CArchive) -> Result<[u8; 10], Stall> {
+    let at = ar.pos;
+    let bytes = ar.take(10)?;
+    bytes.try_into().map_err(|_| {
+        ar.pos = at;
+        Stall::new("<bad drawbase>", at, ar.map.len())
+    })
+}
+
+/// The cursor as the u32 offset an entity records. A stream past 4 GiB
+/// stalls, as a short read does.
+fn at_pos(ar: &CArchive) -> Result<u32, Stall> {
+    u32::try_from(ar.pos).map_err(|_| Stall::new("<offset past u32>", ar.pos, ar.map.len()))
+}
+
+/// The drawing base at the cursor as a [`Drawn`].
+fn drawn_base(ar: &mut CArchive) -> Result<Drawn, Stall> {
+    drawbase(ar).map(Drawn::of)
 }
 
 /// What a placement holds beyond its transform (§5.2, §7.2).
@@ -482,11 +516,13 @@ impl Entity {
             }
             | Entity::Image {
                 transform, more, ..
-            } => size_of_val(&**transform) + size_of_val(&**more),
+            } => size_of_val(&**transform).saturating_add(size_of_val(&**more)),
             Entity::SectionPlane { names, .. } => size_of_val(&**names),
             Entity::ConstructionPoint { points_in, .. } => size_of_val(&**points_in),
             Entity::ConstructionLine { params, .. } => size_of_val(&**params),
-            Entity::ComponentDef { meta, .. } => size_of_val(&**meta) + meta.guid.len(),
+            Entity::ComponentDef { meta, .. } => {
+                size_of_val(&**meta).saturating_add(meta.guid.len())
+            }
             Entity::FaceTextureCoords { ftc, .. } => size_of_val(&**ftc),
             Entity::Vertex { .. }
             | Entity::Edge { .. }
@@ -592,6 +628,9 @@ fn entity_preamble_with_attrs(ar: &mut CArchive) -> Result<(u32, Child), Stall> 
     Ok((pid, attrs))
 }
 
+/// The bit shift of each byte of a pid, least significant first.
+const PID_SHIFTS: [u32; 4] = [0, 8, 16, 24];
+
 /// One §4i presence-masked pid field: `<mask:u8>` + popcount(mask) bytes,
 /// ascending significance. A mask past 0x0f (pid wider than u32) means a
 /// desynced stream: stall.
@@ -605,11 +644,14 @@ fn pid_field(ar: &mut CArchive) -> Result<u32, Stall> {
     }
     let raw = ar.take(mask.count_ones() as usize)?;
     let mut pid = 0u32;
-    let mut i = 0;
-    for k in 0..4 {
+    let mut bytes = raw.iter();
+    for (k, &shift) in PID_SHIFTS.iter().enumerate() {
         if mask & (1 << k) != 0 {
-            pid |= u32::from(raw[i]) << (8 * k);
-            i += 1;
+            let Some(&byte) = bytes.next() else {
+                ar.pos = at;
+                return Err(Stall::new("<bad pid preamble>", at, ar.map.len()));
+            };
+            pid |= u32::from(byte) << shift;
         }
     }
     Ok(pid)
@@ -752,7 +794,7 @@ fn r_cversionmap(ar: &mut CArchive) -> Result<Entity, Stall> {
 
 fn r_cvertex(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    let at = ar.pos as u32;
+    let at = at_pos(ar)?;
     let x = ar.f8()?;
     let y = ar.f8()?;
     let z = ar.f8()?;
@@ -760,21 +802,23 @@ fn r_cvertex(ar: &mut CArchive) -> Result<Entity, Stall> {
 }
 
 /// The flags of a ten-byte drawing base (§5.2) in the 2026 layout.
-pub(crate) fn drawing_flags(b: &[u8]) -> u8 {
-    (b[2] != 0) as u8
-        | ((b[3] != 0) as u8) << 1
-        | ((b[4] != 0) as u8) << 2
-        | ((b[5] != 0) as u8) << 3
-        | ((b[6] != 0) as u8) << 4
+pub(crate) fn drawing_flags(b: [u8; 10]) -> u8 {
+    let [_, _, hidden, casts, receives, f5, f6, _, _, _] = b;
+    (hidden != 0) as u8
+        | ((casts != 0) as u8) << 1
+        | ((receives != 0) as u8) << 2
+        | ((f5 != 0) as u8) << 3
+        | ((f6 != 0) as u8) << 4
 }
 
 fn r_cedge(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    let at = ar.pos as u32;
-    let drawbase = ar.take(10)?; // CDrawingElement base (SKP_FORMAT §4q)
-    let material = u16::from_le_bytes([drawbase[0], drawbase[1]]);
-    let flags = drawing_flags(drawbase);
-    let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
+    let at = at_pos(ar)?;
+    let base = drawbase(ar)?; // CDrawingElement base (SKP_FORMAT §4q)
+    let Drawn {
+        material, layer, ..
+    } = Drawn::of(base);
+    let flags = drawing_flags(base);
     let v0 = ar.read_object()?; // endpoint: inline CVertex or back-ref
     let v1 = ar.read_object()?;
     let curve = ar.read_object()?; // associated CCurve (null for a straight edge)
@@ -814,11 +858,14 @@ fn r_cloop(ar: &mut CArchive) -> Result<Entity, Stall> {
 
 fn r_cface(ar: &mut CArchive) -> Result<Entity, Stall> {
     let (pid, attrs) = entity_preamble_with_attrs(ar)?;
-    let at = ar.pos as u32;
-    let drawbase = ar.take(10)?; // SKP_FORMAT §4q
-    let front_material = u16::from_le_bytes([drawbase[0], drawbase[1]]); // 0 = none
-    let flags = drawing_flags(drawbase);
-    let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
+    let at = at_pos(ar)?;
+    let base = drawbase(ar)?; // SKP_FORMAT §4q
+    let Drawn {
+        material: front_material,
+        layer,
+        ..
+    } = Drawn::of(base); // 0 = none
+    let flags = drawing_flags(base);
     let mut plane = [0.0f64; 4];
     for slot in plane.iter_mut() {
         *slot = ar.f8()?; // A,B,C,D (unit normal + offset)
@@ -863,13 +910,19 @@ fn r_cskfont(ar: &mut CArchive) -> Result<Entity, Stall> {
     entity_preamble(ar)?;
     let name = ar.utf16()?;
     let t = ar.take(15)?; // bold, italic, u32 size, u8, f64 (§10.1)
+    let height_in = crate::extract::le_bytes::<8>(t, 7)
+        .map(f64::from_le_bytes)
+        .ok_or_else(|| Stall::new("<font height>", ar.pos, ar.d.len()))?;
+    let [bold, italic, s0, s1, s2, s3, model_height, ..] = *t else {
+        return Err(Stall::new("<font tail>", ar.pos, ar.d.len()));
+    };
     Ok(Entity::Font {
         name,
-        bold: t[0] != 0,
-        italic: t[1] != 0,
-        size_pt: u32::from_le_bytes([t[2], t[3], t[4], t[5]]),
-        model_height: t[6] != 0,
-        height_in: f64::from_le_bytes(t[7..15].try_into().unwrap()),
+        bold: bold != 0,
+        italic: italic != 0,
+        size_pt: u32::from_le_bytes([s0, s1, s2, s3]),
+        model_height: model_height != 0,
+        height_in,
     })
 }
 
@@ -889,8 +942,13 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
     let mut body = dimension_head(ar)?;
     body.font = ar.read_object()?;
     dimension_style(ar, &mut body)?;
-    for side in 0..2 {
-        dimension_anchor(ar, &mut body, side)?;
+    for ((anchor, second), path) in body
+        .anchors
+        .iter_mut()
+        .zip(body.seconds.iter_mut())
+        .zip(body.paths.iter_mut())
+    {
+        dimension_anchor(ar, anchor, second, path)?;
     }
     dimension_tail(ar, &mut body)?;
     Ok(Entity::Dimension { pid, body })
@@ -899,7 +957,7 @@ fn r_cdimensionlinear(ar: &mut CArchive) -> Result<Entity, Stall> {
 #[inline(never)]
 fn dimension_head(ar: &mut CArchive) -> Result<Box<DimensionBody>, Stall> {
     Ok(Box::new(DimensionBody {
-        drawn: Drawn::of(ar.take(10)?), // drawbase (matref u16 + flags)
+        drawn: drawn_base(ar)?, // drawbase (matref u16 + flags)
         text_override: ar.utf16()?,
         ..DimensionBody::default()
     }))
@@ -909,21 +967,25 @@ fn dimension_head(ar: &mut CArchive) -> Result<Box<DimensionBody>, Stall> {
 fn dimension_style(ar: &mut CArchive, body: &mut DimensionBody) -> Result<(), Stall> {
     // u8 after the font object (present for inline AND back-ref fonts:
     // guest-house dim #2 pins it outside the CSkFont record)
-    body.aligned = ar.take(1)?[0] != 0;
+    body.aligned = ar.u1()? != 0;
     body.arrow = ar.u4()?;
     Ok(())
 }
 
-fn dimension_anchor(ar: &mut CArchive, body: &mut DimensionBody, side: usize) -> Result<(), Stall> {
-    let (kind, point, entity) = &mut body.anchors[side];
+fn dimension_anchor(
+    ar: &mut CArchive,
+    anchor: &mut (u32, [f64; 3], Child),
+    second: &mut (Child, Vec<Child>),
+    path: &mut Vec<Child>,
+) -> Result<(), Stall> {
+    let (kind, point, entity) = anchor;
     *kind = ar.u4()?;
     ar.take(4)?; // u32(4)
     f8s(ar, point)?;
     *entity = ar.read_object()?; // anchor entity pointer
-    let second = &mut body.seconds[side];
     second.0 = ar.read_object()?; // a second entity (null on a vertex anchor)
                                   // the instance paths to the two entities
-    instance_path(ar, &mut body.paths[side], "<dim anchor refs>")?;
+    instance_path(ar, path, "<dim anchor refs>")?;
     instance_path(ar, &mut second.1, "<dim anchor refs>")
 }
 
@@ -949,7 +1011,7 @@ fn dimension_tail(ar: &mut CArchive, body: &mut DimensionBody) -> Result<(), Sta
 fn r_ctext(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
     let mut body = Box::new(TextBody::default());
-    body.drawn = Drawn::of(ar.take(10)?); // drawbase
+    body.drawn = drawn_base(ar)?; // drawbase
     body.font = ar.read_object()?;
     let start = ar.pos;
     text_position(ar, &mut body)?;
@@ -977,8 +1039,9 @@ fn text_tail(ar: &mut CArchive, body: &mut TextBody, start: usize) -> Result<(),
     body.leader = ar.u4()?;
     ar.take(6)?; // u32, u8, u8
     body.arrow = ar.u4()?;
-    body.leader_hidden = ar.take(1)?[0] == 0;
-    if ar.d.get(ar.pos..ar.pos + 3) != Some(&[0xff, 0xfe, 0xff][..]) {
+    body.leader_hidden = ar.u1()? == 0;
+    let marker = ar.pos.checked_add(3).and_then(|end| ar.d.get(ar.pos..end));
+    if marker != Some(&[0xff, 0xfe, 0xff][..]) {
         let mapindex = ar.map.len();
         ar.pos = start;
         return Err(Stall::new("<ctext middle unbounded>", start, mapindex));
@@ -996,7 +1059,7 @@ fn text_tail(ar: &mut CArchive, body: &mut TextBody, start: usize) -> Result<(),
 /// the definition tail hard behind them, pinning the extent.
 fn r_csectionplane(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    let drawn = Drawn::of(ar.take(10)?); // §4q
+    let drawn = drawn_base(ar)?; // §4q
     let mut plane = [0.0f64; 4];
     for slot in plane.iter_mut() {
         *slot = ar.f8()?;
@@ -1019,7 +1082,7 @@ fn r_csectionplane(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// exactly one byte (0 there, 1 in the corpus).
 fn r_cconstructionpoint(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    let drawn = Drawn::of(ar.take(10)?); // drawbase
+    let drawn = drawn_base(ar)?; // drawbase
     let mut point_in = [0.0f64; 3];
     for slot in point_in.iter_mut() {
         *slot = ar.f8()?;
@@ -1028,7 +1091,7 @@ fn r_cconstructionpoint(ar: &mut CArchive) -> Result<Entity, Stall> {
     for slot in anchor_in.iter_mut() {
         *slot = ar.f8()?;
     }
-    let flag = ar.take(1)?[0]; // 1 in the corpus instance, 0 mid-definition
+    let flag = ar.u1()?; // 1 in the corpus instance, 0 mid-definition
     Ok(Entity::ConstructionPoint {
         pid,
         points_in: Box::new([point_in, anchor_in]),
@@ -1045,10 +1108,10 @@ fn r_cconstructionpoint(ar: &mut CArchive) -> Result<Entity, Stall> {
 fn r_cdimensionradial(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
     let mut body = Box::new(RadialDimensionBody::default());
-    body.drawn = Drawn::of(ar.take(10)?);
+    body.drawn = drawn_base(ar)?;
     body.text_override = ar.utf16()?;
     body.font = ar.read_object()?;
-    body.aligned = ar.take(1)?[0] != 0;
+    body.aligned = ar.u1()? != 0;
     body.arrow = ar.u4()?;
     body.edge = ar.read_object()?;
     radial_tail(ar, &mut body)?;
@@ -1058,7 +1121,7 @@ fn r_cdimensionradial(ar: &mut CArchive) -> Result<Entity, Stall> {
 #[inline(never)]
 fn radial_tail(ar: &mut CArchive, body: &mut RadialDimensionBody) -> Result<(), Stall> {
     f8s(ar, &mut body.leader)?;
-    body.diameter = ar.take(1)?[0] != 0;
+    body.diameter = ar.u1()? != 0;
     if body.edge == Child::Null {
         let mut p = [0.0f64; 14];
         f8s(ar, &mut p)?;
@@ -1071,7 +1134,7 @@ fn radial_tail(ar: &mut CArchive, body: &mut RadialDimensionBody) -> Result<(), 
 /// count + count × 3 f64 points, inches.
 fn r_cpolyline3d(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    let drawn = Drawn::of(ar.take(10)?);
+    let drawn = drawn_base(ar)?;
     let n = ar.u4()? as usize;
     if n.saturating_mul(24) > ar.d.len().saturating_sub(ar.pos) {
         return Err(Stall::new("<polyline points>", ar.pos, ar.map.len()));
@@ -1103,14 +1166,16 @@ fn r_cpolyline3d(ar: &mut CArchive) -> Result<Entity, Stall> {
 /// is NOT inline (it lives with the embedded CDibs).
 fn r_cimage(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    let drawbase = ar.take(10)?; // §4q
-    let hidden = drawbase[2] != 0;
-    let flags = drawing_flags(drawbase);
-    let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
-    let (material, locked) = (
-        u16::from_le_bytes([drawbase[0], drawbase[1]]),
-        drawbase[7] != 0,
-    );
+    let base = drawbase(ar)?; // §4q
+    let Drawn {
+        material,
+        layer,
+        hidden,
+        ..
+    } = Drawn::of(base);
+    let flags = drawing_flags(base);
+    let [_, _, _, _, _, _, _, locked, _, _] = base;
+    let locked = locked != 0;
     // The image definition's object pointer, as an instance's (§4o).
     let defref = match ar.read_object()? {
         Child::Obj(i) | Child::Ref(i) => u32::try_from(i).unwrap_or(u32::MAX),
@@ -1140,7 +1205,11 @@ fn placement(ar: &mut CArchive) -> Result<(Box<[f64; 13]>, Box<InstanceMore>), S
     let mut transform = Box::new([0.0f64; 13]);
     f8s(ar, &mut transform[..])?;
     let name = ar.utf16()?;
-    let guid: [u8; 16] = ar.take(16)?.try_into().unwrap_or([0; 16]);
+    let guid_at = ar.pos;
+    let guid: [u8; 16] = ar.take(16)?.try_into().map_err(|_| {
+        ar.pos = guid_at;
+        Stall::new("<placement guid>", guid_at, ar.map.len())
+    })?;
     let more = InstanceMore {
         name,
         guid,
@@ -1168,12 +1237,17 @@ fn r_cgroup(ar: &mut CArchive) -> Result<Entity, Stall> {
 fn r_instance_like(ar: &mut CArchive, is_group: bool) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
     let drawbase_at = ar.pos;
-    let drawbase = ar.take(10)?; // SKP_FORMAT §4q
-    let material = u16::from_le_bytes([drawbase[0], drawbase[1]]); // 0 = none
-    let hidden = drawbase[2] != 0;
-    let layer = u16::from_le_bytes([drawbase[8], drawbase[9]]);
-    let (casts_shadows, receives_shadows, locked) =
-        (drawbase[3] != 0, drawbase[4] != 0, drawbase[7] != 0);
+    let base = drawbase(ar)?; // SKP_FORMAT §4q
+    let Drawn {
+        material, // 0 = none
+        layer,
+        hidden,
+        casts_shadows,
+        receives_shadows,
+        ..
+    } = Drawn::of(base);
+    let [_, _, _, _, _, _, _, locked, _, _] = base;
+    let locked = locked != 0;
     // §4o revision (§4s addendum): the def-ref is an MFC OBJECT POINTER —
     // a back-ref word for slots < 0x8000 (byte-identical to the old raw
     // u16 read), escalating through `7F FF` + u32 on big maps
@@ -1231,8 +1305,10 @@ fn r_clayer(ar: &mut CArchive) -> Result<Entity, Stall> {
     pid_field(ar)?; // secondary pid (semantics unknown)
     let _internal = ar.utf16()?;
     ar.take(2)?; // u16
-    let b = ar.take(4)?;
-    let rgba = [b[0], b[1], b[2], b[3]];
+    let rgba: [u8; 4] = ar
+        .take(4)?
+        .try_into()
+        .map_err(|_| Stall::new("<layer colour>", ar.pos, ar.map.len()))?;
     ar.utf16()?;
     ar.take(21)?;
     Ok(Entity::Layer {
@@ -1335,29 +1411,37 @@ fn definition_meta(ar: &mut CArchive) -> Result<Box<DefMeta>, Stall> {
     // face the sun).
     let p = ar.pos;
     let flag = ar.d.get(p).is_some_and(|b| *b != 0);
-    let f8_at = |o: usize| {
-        ar.d.get(o..o + 8)
-            .map_or(0.0, |b| f64::from_le_bytes(b.try_into().unwrap()))
-    };
-    let point_in = [f8_at(p + 1), f8_at(p + 9), f8_at(p + 17)];
-    let behavior = match ar.d.get(p + 28..p + 39) {
-        Some(b) => crate::settings::Behavior {
-            glues_to_surface: b[0] != 0,
-            cuts_opening: b[1] != 0,
-            glue_plane: u32::from_le_bytes([b[2], b[3], b[4], b[5]]),
-            always_faces_camera: b[6] & 1 != 0,
-            shadows_face_sun: b[6] & 2 != 0,
-            extra: u32::from_le_bytes([b[7], b[8], b[9], b[10]]),
+    // A saturated offset lies past the data, so it reads as the missing 0.0.
+    let f8_at = |o: usize| crate::extract::le_bytes::<8>(ar.d, o).map_or(0.0, f64::from_le_bytes);
+    let point_in = [
+        f8_at(p.saturating_add(1)),
+        f8_at(p.saturating_add(9)),
+        f8_at(p.saturating_add(17)),
+    ];
+    let behavior = match ar.d.get(p.saturating_add(28)..p.saturating_add(39)) {
+        Some(&[glues, cuts, g0, g1, g2, g3, bits, e0, e1, e2, e3]) => crate::settings::Behavior {
+            glues_to_surface: glues != 0,
+            cuts_opening: cuts != 0,
+            glue_plane: u32::from_le_bytes([g0, g1, g2, g3]),
+            always_faces_camera: bits & 1 != 0,
+            shadows_face_sun: bits & 2 != 0,
+            extra: u32::from_le_bytes([e0, e1, e2, e3]),
         },
-        None => Default::default(),
+        _ => Default::default(),
     };
     // Midtail: scan for the thumbnail structurally (§4s: the block between
     // the timestamp and the thumbnail varies 42–47 bytes and is not pinned).
     let mut thumb_at = None;
-    for q in p..(p + 96).min(ar.d.len().saturating_sub(10)) {
+    for q in p..p.saturating_add(96).min(ar.d.len().saturating_sub(10)) {
         ar.charge(1)?;
-        let w = u16::from_le_bytes([ar.d[q], ar.d[q + 1]]);
-        if w == 0xFFFF && &ar.d[q + 2..q + 10] == b"\x01\x00\x0a\x00CThu" {
+        let Some(&[lo, hi]) = ar.d.get(q..q.saturating_add(2)) else {
+            break;
+        };
+        let w = u16::from_le_bytes([lo, hi]);
+        if w == 0xFFFF
+            && ar.d.get(q.saturating_add(2)..q.saturating_add(10))
+                == Some(&b"\x01\x00\x0a\x00CThu"[..])
+        {
             thumb_at = Some(q);
             break;
         }
@@ -1370,10 +1454,10 @@ fn definition_meta(ar: &mut CArchive) -> Result<Box<DefMeta>, Stall> {
             }
         }
     }
-    let Some(q) = thumb_at else {
+    let Some(skip) = thumb_at.and_then(|q| q.checked_sub(p)) else {
         return Err(Stall::new("<def midtail unbounded>", p, ar.map.len()));
     };
-    ar.take(q - p)?;
+    ar.take(skip)?;
     Ok(Box::new(DefMeta {
         name,
         desc,
@@ -1487,7 +1571,7 @@ fn attr_value(ar: &mut CArchive, t: u8, depth: u32) -> Result<(), Stall> {
             }
             for _ in 0..n {
                 let et = ar.u1()?;
-                attr_value(ar, et, depth + 1)?;
+                attr_value(ar, et, depth.saturating_add(1))?;
             }
         }
         other => {
@@ -1516,7 +1600,7 @@ fn r_cattributenamed(ar: &mut CArchive) -> Result<Entity, Stall> {
         }
         let t = ar.u1()?;
         attr_value(ar, t, 0)?;
-        entries += 1;
+        entries = entries.saturating_add(1);
     }
     ar.take(4)?; // u32 tail
     Ok(Entity::AttrNamed { name, entries })
@@ -1564,10 +1648,12 @@ fn texture_coords(ar: &mut CArchive) -> Result<Box<Ftc>, Stall> {
     let flags = [ar.u4()?, ar.u4()?];
     let [front_pins, back_pins] = pins;
     Ok(Box::new(Ftc {
-        front: k[0..9].try_into().unwrap(),
-        front_extra: k[9..12].try_into().unwrap(),
-        back: k[12..21].try_into().unwrap(),
-        back_extra: k[21..24].try_into().unwrap(),
+        front: [k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], k[8]],
+        front_extra: [k[9], k[10], k[11]],
+        back: [
+            k[12], k[13], k[14], k[15], k[16], k[17], k[18], k[19], k[20],
+        ],
+        back_extra: [k[21], k[22], k[23]],
         front_pins,
         back_pins,
         flags,
@@ -1583,7 +1669,7 @@ fn texture_coords(ar: &mut CArchive) -> Result<Box<Ftc>, Stall> {
 /// and pin the tail to exactly 4.
 fn r_cconstructionline(ar: &mut CArchive) -> Result<Entity, Stall> {
     let pid = entity_preamble(ar)?;
-    let drawn = Drawn::of(ar.take(10)?); // drawbase (§4q)
+    let drawn = drawn_base(ar)?; // drawbase (§4q)
     let mut v = [0.0f64; 8];
     for slot in v.iter_mut() {
         *slot = ar.f8()?;
@@ -1662,9 +1748,10 @@ fn r_cmaterial(ar: &mut CArchive) -> Result<Entity, Stall> {
             // JPEG payloads carry a trailing u32 (70/99 observed): the
             // filename marker sits 16 bytes past here without it, 20 with.
             let p = ar.pos;
-            if ar.d.get(p + 20..p + 23) == Some(b"\xff\xfe\xff") {
+            if ar.d.get(p.saturating_add(20)..p.saturating_add(23)) == Some(b"\xff\xfe\xff") {
                 ar.take(4)?;
-            } else if ar.d.get(p + 16..p + 19) != Some(b"\xff\xfe\xff") {
+            } else if ar.d.get(p.saturating_add(16)..p.saturating_add(19)) != Some(b"\xff\xfe\xff")
+            {
                 return Err(Stall::new("<material texture tail>", p, ar.map.len()));
             }
             ar.take(16)?; // applied size w, h (inches)

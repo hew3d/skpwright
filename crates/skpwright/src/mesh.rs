@@ -8,6 +8,17 @@
 //! normal agrees with the face plane's and a hole's opposes it in every
 //! file seen, and a ring that runs the other way is not turned.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::budget::Budget;
 use crate::carchive::{Child, Slot};
 use crate::entity::Entity;
@@ -34,6 +45,8 @@ pub struct Mesh {
 impl Mesh {
     /// The inches to store for vertex `i`: the file's own while they
     /// still give its meters, else `convert` of the meters.
+    // bound: every caller passes the index of a vertex of this mesh.
+    #[allow(clippy::indexing_slicing)]
     pub(crate) fn inches_of(&self, i: usize, convert: impl Fn(f64) -> f64) -> [f64; 3] {
         let m = self.vertices[i];
         match self.vertices_in.get(i) {
@@ -181,16 +194,17 @@ impl FaceTexture {
         }
         let (u, v) = face_frame(normal);
         let n = pairs.len() as f64;
-        let mean = |f: &dyn Fn(usize) -> f64| (0..pairs.len()).map(f).sum::<f64>() / n;
+        type Pair = ([f64; 3], [f64; 2]);
+        let mean = |f: &dyn Fn(&Pair) -> f64| pairs.iter().map(f).sum::<f64>() / n;
         // The face-local coordinates and the texture's, about their means.
-        let column = |f: &dyn Fn(usize) -> f64| -> (f64, Vec<f64>) {
+        let column = |f: &dyn Fn(&Pair) -> f64| -> (f64, Vec<f64>) {
             let m = mean(f);
-            (m, (0..pairs.len()).map(|i| f(i) - m).collect())
+            (m, pairs.iter().map(|p| f(p) - m).collect())
         };
-        let (x0, x) = column(&|i| dot(pairs[i].0, u));
-        let (y0, y) = column(&|i| dot(pairs[i].0, v));
-        let (s0, s) = column(&|i| pairs[i].1[0] * size[0]);
-        let (t0, t) = column(&|i| pairs[i].1[1] * size[1]);
+        let (x0, x) = column(&|p| dot(p.0, u));
+        let (y0, y) = column(&|p| dot(p.0, v));
+        let (s0, s) = column(&|p| p.1[0] * size[0]);
+        let (t0, t) = column(&|p| p.1[1] * size[1]);
         // Texture = [a b; c d] of (x, y), a row for each of x and y.
         let [a, c] = plane_fit(&x, &y, &s)?;
         let [b, d] = plane_fit(&x, &y, &t)?;
@@ -444,8 +458,8 @@ fn deref(map: &[Slot], base: Option<i64>, c: &Child) -> Option<usize> {
     match c {
         Child::Obj(i) => (*i < map.len()).then_some(*i),
         Child::Ref(r) => {
-            let j = *r as i64 - base?;
-            let idx = usize::try_from(j).ok()? + 1;
+            let j = i64::try_from(*r).ok()?.checked_sub(base?)?;
+            let idx = usize::try_from(j).ok()?.checked_add(1)?;
             (idx < map.len()).then_some(idx)
         }
         Child::Null => None,
@@ -468,7 +482,7 @@ pub(crate) fn placements(
     }
     let held = children
         .iter()
-        .filter_map(|c| match &map[deref(map, base, c)?] {
+        .filter_map(|c| match map.get(deref(map, base, c)?)? {
             Slot::Object(Entity::FaceTextureCoords { ftc, .. }) => Some(FaceTexture {
                 front: ftc.front,
                 back: ftc.back,
@@ -520,10 +534,9 @@ pub(crate) fn build_ranges(
     let mut slots_of = MeshSlots::default();
     // The slots of the ranges, in order, each clipped to the map.
     let slots = || {
-        ranges.iter().flat_map(|&(lo, hi)| {
-            let hi = hi.min(map.len());
-            (lo.min(hi)..hi).map(|i| (i, &map[i]))
-        })
+        ranges
+            .iter()
+            .flat_map(|&(lo, hi)| map.iter().enumerate().take(hi).skip(lo))
     };
     let deref = |c: &Child| deref(map, base, c);
     // Vertices, in pool order.
@@ -531,7 +544,11 @@ pub(crate) fn build_ranges(
     let mut vert_of_slot: std::collections::HashMap<usize, u32> = Default::default();
     for (i, slot) in slots() {
         if let Slot::Object(Entity::Vertex { pid, x, y, z, .. }) = slot {
-            vert_of_slot.insert(i, mesh.vertices.len() as u32);
+            // A vertex past the last index is left out.
+            let Ok(index) = u32::try_from(mesh.vertices.len()) else {
+                break;
+            };
+            vert_of_slot.insert(i, index);
             slots_of.vertices.push(i);
             mesh.vertex_pids.push(*pid);
             mesh.vertices_in.push([*x, *y, *z]);
@@ -551,7 +568,9 @@ pub(crate) fn build_ranges(
             slot,
             Slot::Object(Entity::Curve { .. }) | Slot::Object(Entity::ArcCurve { .. })
         ) {
-            let n = curve_of_slot.len() as u32;
+            let Ok(n) = u32::try_from(curve_of_slot.len()) else {
+                break;
+            };
             curve_of_slot.insert(i, n);
         }
     }
@@ -594,7 +613,8 @@ pub(crate) fn build_ranges(
     // Faces: chain each loop's edge-uses into a ring.
     type Uses = Vec<(u32, u8)>;
     let ring_of_loop = |loop_child: &Child| -> Option<(bool, (Vec<u32>, Uses))> {
-        let Slot::Object(Entity::Loop { outer, edge_uses }) = &map[deref(loop_child)?] else {
+        let Some(Slot::Object(Entity::Loop { outer, edge_uses })) = map.get(deref(loop_child)?)
+        else {
             return None;
         };
         // The ends, the uses and the ring, for every face that names the loop.
@@ -604,11 +624,11 @@ pub(crate) fn build_ranges(
         let mut ends = Vec::with_capacity(n);
         let mut uses = Vec::with_capacity(n);
         for eu in edge_uses {
-            let Slot::Object(Entity::EdgeUse { edge, dir, .. }) = &map[deref(eu)?] else {
+            let Some(Slot::Object(Entity::EdgeUse { edge, dir, .. })) = map.get(deref(eu)?) else {
                 return None;
             };
             let edge = deref(edge)?;
-            let Slot::Object(Entity::Edge { v0, v1, .. }) = &map[edge] else {
+            let Some(Slot::Object(Entity::Edge { v0, v1, .. })) = map.get(edge) else {
                 return None;
             };
             ends.push(([vert_of_child(v0)?, vert_of_child(v1)?], *dir));
@@ -642,7 +662,8 @@ pub(crate) fn build_ranges(
         };
         type Rings = (Vec<Vec<u32>>, Vec<Uses>);
         let (marks, (mut rings, mut uses)): (Vec<bool>, Rings) = read.into_iter().unzip();
-        let plane_n = normalize([plane[0], plane[1], plane[2]]);
+        let [a, b, c, _] = **plane;
+        let plane_n = normalize([a, b, c]);
         // The outer ring is the one loop marked so; where none or several
         // are, the one that encloses the largest area. Holes are the rest,
         // in serialization order.
@@ -737,6 +758,9 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
 }
 
 /// Newell's method: robust polygon normal from an ordered ring.
+// bound: a ring holds indices of vertices of its mesh, and `k + 1` is at
+// most the ring's length, which is not 0 inside the loop.
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 fn newell(ring: &[u32], verts: &[[f64; 3]]) -> [f64; 3] {
     let mut n = [0.0f64; 3];
     for k in 0..ring.len() {

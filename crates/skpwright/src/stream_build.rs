@@ -56,6 +56,16 @@ const RENDERING_BASE: [u8; RENDERING_LEN] = [
 
 /// The display settings block of a default document: the modelled bytes of
 /// [`RENDERING_BASE`] and the fields the table holds.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn rendering_block() -> [u8; RENDERING_LEN] {
     let mut block = RENDERING_BASE;
     constants::rendering_overlay(&mut block);
@@ -435,6 +445,16 @@ struct Builder<'m> {
 /// `read`: the quotient, or a neighbor of it when the quotient misses
 /// by the last bit. A value that came from a file is written back as the
 /// very bits the file held.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn unread(m: f64, guess: f64, read: impl Fn(f64) -> f64) -> f64 {
     if !guess.is_finite() || read(guess) == m {
         return guess;
@@ -452,12 +472,32 @@ pub(crate) fn unread(m: f64, guess: f64, read: impl Fn(f64) -> f64) -> f64 {
 }
 
 /// Inches of a length the reader multiplies by 0.0254: vertices.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn inch_v(m: f64) -> f64 {
     unread(m, m / M_PER_INCH, |x| x * M_PER_INCH)
 }
 
 /// Inches of a length the reader divides by [`INCH`]: every other
 /// length.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn inch(m: f64) -> f64 {
     unread(m, m * INCH, |x| x / INCH)
 }
@@ -540,14 +580,30 @@ fn empty_camera() -> Camera17 {
     cam
 }
 
+// bound: a cast from a float saturates and takes NaN to 0, which is meant.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn float_u32(x: f64) -> u32 {
+    x as u32
+}
+
 /// One rendering value as the bytes of a field of `kind`.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn ro_bytes(kind: RoKind, v: RoValue) -> Vec<u8> {
     let n = match v {
-        RoValue::Bool(b) => b as u32,
+        RoValue::Bool(b) => u32::from(b),
         RoValue::U32(x) => x,
         RoValue::Rgba(c) => u32::from_le_bytes(c),
-        RoValue::F64(f) => f as u32,
-        RoValue::F32(f) => f as u32,
+        RoValue::F64(f) => float_u32(f),
+        RoValue::F32(f) => float_u32(f64::from(f)),
     };
     match (kind, v) {
         (RoKind::Bool, _) => vec![(n != 0) as u8],
@@ -894,6 +950,16 @@ fn font(f: &crate::Font) -> Font17 {
 /// a 2026 definition that places one written after it, and a 2017 object
 /// is written where it is first mentioned. A file SketchUp wrote is already
 /// in this order, and keeps it.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn definition_order(model: &RawModel) -> Result<Vec<usize>, Error> {
     definition_order_with(model, |_| Vec::new())
 }
@@ -910,7 +976,8 @@ fn definition_order_with(
             .definition_links
             .binary_search_by_key(&defref, |l| l.0)
             .ok()
-            .map(|i| model.definition_links[i].1)
+            .and_then(|i| model.definition_links.get(i))
+            .map(|l| l.1)
     };
     let runs = runs_by_def(model);
     let mut needs: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -925,8 +992,8 @@ fn definition_order_with(
             .chain(run.images.iter().map(|im| im.defref))
         {
             if let Some(j) = index_of_ref(defref) {
-                if j != i {
-                    needs[i].push(j);
+                if let Some(needed) = needs.get_mut(i).filter(|_| j != i) {
+                    needed.push(j);
                 }
             }
         }
@@ -935,7 +1002,9 @@ fn definition_order_with(
     for p in &model.features.procedures {
         for r in &p.results {
             if p.definition < n && r.definition < n && r.definition != p.definition {
-                needs[p.definition].push(r.definition);
+                if let Some(needed) = needs.get_mut(p.definition) {
+                    needed.push(r.definition);
+                }
             }
         }
     }
@@ -946,29 +1015,34 @@ fn definition_order_with(
     let mut state = vec![0u8; n]; // 0 new, 1 open, 2 done
     let mut order = Vec::with_capacity(n);
     for root in 0..n {
-        if state[root] != 0 {
+        if state.get(root) != Some(&0) {
             continue;
         }
         let mut stack = vec![(root, 0usize)];
-        state[root] = 1;
+        if let Some(s) = state.get_mut(root) {
+            *s = 1;
+        }
         while let Some((i, k)) = stack.pop() {
-            if let Some(&j) = needs[i].get(k) {
-                stack.push((i, k + 1));
-                match state[j] {
-                    0 => {
-                        state[j] = 1;
+            if let Some(&j) = needs.get(i).and_then(|needed| needed.get(k)) {
+                stack.push((i, k.saturating_add(1)));
+                match state.get_mut(j) {
+                    Some(s @ 0) => {
+                        *s = 1;
                         stack.push((j, 0));
                     }
-                    1 => {
+                    Some(1) => {
                         return Err(Error::invalid_model(format!(
                             "model cannot be written: definitions {:?} and {:?} place each other",
-                            model.definitions[i].name, model.definitions[j].name
+                            model.definitions.get(i).map_or("", |d| d.name.as_str()),
+                            model.definitions.get(j).map_or("", |d| d.name.as_str())
                         )))
                     }
                     _ => {}
                 }
             } else {
-                state[i] = 2;
+                if let Some(s) = state.get_mut(i) {
+                    *s = 2;
+                }
                 order.push(i);
             }
         }
@@ -991,11 +1065,21 @@ fn images_with(model: &RawModel, f: impl Fn(&crate::ImageOwn) -> bool) -> usize 
 }
 
 /// The number of edges each curve of `run` is written with.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn curve_members(run: &GeometryRun) -> Vec<u32> {
     let mut members = vec![0u32; run.curves.len()];
     for e in &run.mesh.edges {
         if let Some(n) = e.curve.and_then(|c| members.get_mut(c as usize)) {
-            *n += 1;
+            *n = n.saturating_add(1);
         }
     }
     for (n, c) in members.iter_mut().zip(&run.curves) {
@@ -1010,6 +1094,16 @@ pub(crate) fn curve_members(run: &GeometryRun) -> Vec<u32> {
 /// axes on when this byte is set whatever the rendering options say
 /// (§10.10): the byte is the axes' visibility as the scene shows them.
 /// `settings` is whether the scene saves its display settings.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn scene_axes_shown(model: &RawModel, s: &Scene, settings: bool) -> bool {
     (settings.then_some(s.rendering.as_ref()).flatten())
         .or(model.rendering.as_ref())
@@ -1017,13 +1111,34 @@ pub(crate) fn scene_axes_shown(model: &RawModel, s: &Scene, settings: bool) -> b
 }
 
 /// The word that ends a file from 2018.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn tail_count(model: &RawModel) -> u32 {
-    let planes = model.geometry.iter().map(|r| r.sections.len() as u32);
-    1 + planes.sum::<u32>()
+    model.geometry.iter().fold(1, |count, r| {
+        count.saturating_add(u32::try_from(r.sections.len()).unwrap_or(u32::MAX))
+    })
 }
 
 /// The materials of placed images, by index: an image's own material,
 /// marked in both containers (§8.1, §16.6).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn image_materials(model: &RawModel) -> HashSet<usize> {
     let runs = runs_by_def(model);
     let mut material_of = HashMap::new();
@@ -1058,6 +1173,16 @@ pub(crate) fn first_of<V: Copy>(list: &[(usize, V)]) -> HashMap<usize, V> {
 }
 
 /// The first run of each definition, by map index.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn runs_by_def(model: &RawModel) -> HashMap<usize, usize> {
     let mut runs = HashMap::new();
     for (i, r) in model.geometry.iter().enumerate() {
@@ -1069,19 +1194,45 @@ fn runs_by_def(model: &RawModel) -> HashMap<usize, usize> {
 }
 
 /// The first run of the definition with `map_index`, from `runs_by_def`.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn run_of<'m>(
     model: &'m RawModel,
     runs: &HashMap<usize, usize>,
     map_index: Option<usize>,
 ) -> Option<&'m GeometryRun> {
-    runs.get(&map_index?).map(|&i| &model.geometry[i])
+    runs.get(&map_index?).and_then(|&i| model.geometry.get(i))
 }
 
 /// Whether a ring of vertices bounds no area, as `Model::validate` finds a
 /// face without area, or has a point that is not finite: no direction can
 /// be told for it.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn bounds_no_area(ring: &[u32], vertices: &[[f64; 3]]) -> bool {
-    let points: Vec<[f64; 3]> = ring.iter().map(|&v| vertices[v as usize]).collect();
+    let points: Option<Vec<[f64; 3]>> = (ring.iter())
+        .map(|&v| vertices.get(v as usize).copied())
+        .collect();
+    // A ring naming no vertex bounds nothing.
+    let Some(points) = points else {
+        return true;
+    };
     let n = crate::edit_mesh::newell(&points);
     let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
     !(length > crate::edit_mesh::NO_AREA && length.is_finite())
@@ -1374,15 +1525,26 @@ fn starts_nearest(run: &GeometryRun, curve: usize, places: &[usize]) -> bool {
 /// Whether a ring turns the same way at every corner, by a clear margin:
 /// what the loop's convexity byte says (§6.3). A loop with a straight or
 /// reflex corner is written as not convex, the general case.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn convex(ring: &[u32], vertices: &[[f64; 3]], normal: [f64; 3]) -> bool {
-    let n = ring.len();
     let mut sign = 0.0f64;
-    for k in 0..n {
-        let (a, b, c) = (
-            vertices[ring[k] as usize],
-            vertices[ring[(k + 1) % n] as usize],
-            vertices[ring[(k + 2) % n] as usize],
-        );
+    let second = ring.iter().cycle().skip(1);
+    let third = ring.iter().cycle().skip(2);
+    for ((&i, &j), &k) in ring.iter().zip(second).zip(third) {
+        let at = |v: u32| vertices.get(v as usize).copied();
+        // A ring naming no vertex is not convex.
+        let (Some(a), Some(b), Some(c)) = (at(i), at(j), at(k)) else {
+            return false;
+        };
         let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let w = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
         let cross = [
@@ -1401,7 +1563,7 @@ pub(crate) fn convex(ring: &[u32], vertices: &[[f64; 3]], normal: [f64; 3]) -> b
         }
         sign = turn.signum();
     }
-    n >= 3
+    ring.len() >= 3
 }
 
 impl<'m> Builder<'m> {
@@ -3677,6 +3839,16 @@ pub(crate) struct StyleItems {
 impl StyleItems {
     /// The items of the record `held` read at `release`, beside the
     /// writer's own for the owner as read.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn of(release: Release, held: &[StyleItem], derived: Vec<StyleItem>) -> StyleItems {
         let mut strokes_at = None;
         let mut items = Vec::with_capacity(held.len());
@@ -3705,6 +3877,16 @@ impl StyleItems {
     }
 
     /// Whether the record held what the writer writes for the owner as read.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn is_derived(&self) -> bool {
         let strokes = |items: &[StyleItem]| {
             items.partition_point(|i| i.id < crate::stream_file::ITEM_STROKES)
@@ -3749,6 +3931,16 @@ pub(crate) fn style_items_lost(r: &StyleItems, now: &[StyleItem]) -> bool {
 /// settings `r`, not the active style's items: the dashes switch, and
 /// whether either hidden switch is on. A list style keeps its own values,
 /// as does the current style of a model with no display settings.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn follow_switches(
     release: Release,
     items: &mut Vec<StyleItem>,
@@ -3764,7 +3956,11 @@ pub(crate) fn follow_switches(
         };
         let values = vec![StyleVal::U8(on as u8)];
         match items.iter().position(|i| i.id == id) {
-            Some(at) => items[at].values = values,
+            Some(at) => {
+                if let Some(item) = items.get_mut(at) {
+                    item.values = values;
+                }
+            }
             None if release >= Release::R2019 => {
                 let at = items.partition_point(|i| i.id < id);
                 let item = StyleItem {
@@ -3784,6 +3980,16 @@ pub(crate) fn follow_switches(
 /// own items, in the order of their ids. The watermark list, item 5001, is
 /// held with no values, and item 1013 is held with no strokes where `s` has
 /// strokes; [`Builder::style`] writes both. Notes go to `notes`, each once.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn style_items(
     release: Release,
     style_index: Option<usize>,
@@ -3801,11 +4007,14 @@ pub(crate) fn style_items(
             .and_then(|(_, (_, v))| *v);
         let values = match (*default, set) {
             (StyleDefault::Watermarks, _) => Vec::new(),
-            (StyleDefault::U8(_), Some(v)) => vec![StyleVal::U8(ro_bytes(RoKind::Bool, v)[0])],
-            (StyleDefault::U32(_), Some(v)) => {
-                let b = ro_bytes(RoKind::U32, v);
-                vec![StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))]
-            }
+            (StyleDefault::U8(_), Some(v)) => (ro_bytes(RoKind::Bool, v).first())
+                .map(|&b| StyleVal::U8(b))
+                .into_iter()
+                .collect(),
+            (StyleDefault::U32(_), Some(v)) => (ro_bytes(RoKind::U32, v).first_chunk())
+                .map(|&b| StyleVal::U32(u32::from_le_bytes(b)))
+                .into_iter()
+                .collect(),
             (StyleDefault::F64(_), Some(RoValue::F64(f))) => vec![StyleVal::F64(f)],
             (StyleDefault::U8(x), None) => vec![StyleVal::U8(x)],
             (StyleDefault::U32(x), None) => vec![StyleVal::U32(x)],
@@ -3822,7 +4031,9 @@ pub(crate) fn style_items(
         let values = match (set, s.items.iter().find(|x| x.id == *id)) {
             (None, Some(x)) => match &x.value {
                 crate::StyleValue::Bool(b) => vec![StyleVal::U8(*b as u8)],
-                crate::StyleValue::Int(i) => vec![StyleVal::U32(*i as u32)],
+                crate::StyleValue::Int(i) => {
+                    vec![StyleVal::U32(u32::from_le_bytes(i.to_le_bytes()))]
+                }
                 crate::StyleValue::Double(f) => vec![StyleVal::F64(*f)],
                 crate::StyleValue::Color(c) => vec![StyleVal::Rgba(*c)],
                 crate::StyleValue::Other { .. } => values,
@@ -3866,7 +4077,12 @@ pub(crate) fn style_items(
             continue;
         }
         let value = match (f.kind, v) {
-            (RoKind::Bool, v) => StyleVal::U8(ro_bytes(RoKind::Bool, v)[0]),
+            (RoKind::Bool, v) => {
+                let Some(&b) = ro_bytes(RoKind::Bool, v).first() else {
+                    continue;
+                };
+                StyleVal::U8(b)
+            }
             (RoKind::F64, RoValue::F64(x)) => StyleVal::F64(x),
             (RoKind::F32, v) => {
                 // A float item has no 2017 form; the value every
@@ -3894,8 +4110,10 @@ pub(crate) fn style_items(
                 continue;
             }
             (_, v) => {
-                let b = ro_bytes(RoKind::U32, v);
-                StyleVal::U32(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                let Some(&b) = ro_bytes(RoKind::U32, v).first_chunk() else {
+                    continue;
+                };
+                StyleVal::U32(u32::from_le_bytes(b))
             }
         };
         more.push(StyleItem {
@@ -3907,7 +4125,7 @@ pub(crate) fn style_items(
     for x in &s.items {
         let value = match &x.value {
             crate::StyleValue::Bool(b) => StyleVal::U8(*b as u8),
-            crate::StyleValue::Int(i) => StyleVal::U32(*i as u32),
+            crate::StyleValue::Int(i) => StyleVal::U32(u32::from_le_bytes(i.to_le_bytes())),
             crate::StyleValue::Double(f) => StyleVal::F64(*f),
             crate::StyleValue::Color(c) => StyleVal::Rgba(*c),
             crate::StyleValue::Other { kind, text } => {
@@ -4319,6 +4537,8 @@ impl<'m> Builder<'m> {
         Ptr::new(scene_id, Body::Scene(Box::new(body)))
     }
 
+    // bound: the option sets were set just above, and the last is the units set.
+    #[allow(clippy::expect_used)]
     fn build(mut self) -> Result<Built, Error> {
         let model = self.model;
         let release = self.release;
@@ -5781,9 +6001,22 @@ pub(crate) fn alpha_byte(opacity: f64) -> u8 {
 
 /// A style item's note is about the style it is in: the list index of the
 /// style when the model holds that style, else no subject.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn style_note(note: Note, style_index: Option<usize>) -> Note {
     match style_index {
-        Some(i) => note.about(Subject::Owner(OwnerId::Style(StyleId(i as u32)))),
+        Some(i) => match u32::try_from(i) {
+            Ok(i) => note.about(Subject::Owner(OwnerId::Style(StyleId(i)))),
+            Err(_) => note,
+        },
         None => note,
     }
 }

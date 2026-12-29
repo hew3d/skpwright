@@ -7,6 +7,17 @@
 //! An object's fields are reported at the object's offset, a field of the
 //! file or of a display settings block at its own.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{HashMap, HashSet};
 
 use crate::carried::constants::{ConstKey, ConstOwner, Reader, TableId, STROKES};
@@ -94,7 +105,7 @@ fn is_whole(held: &S16, text: &str) -> bool {
 
 impl Found {
     pub(crate) fn new(release: Release) -> Found {
-        let byte = |f| stream_literal(f, release).map_or(0, |b| b[0]);
+        let byte = |f| stream_literal(f, release).map_or(0, |b| b.first().copied().unwrap_or(0));
         Found {
             release,
             locked: byte(F::DrawbaseLocked),
@@ -125,7 +136,7 @@ impl Found {
         let Some(literal) = stream_literal(field, self.release) else {
             return;
         };
-        let value = &held[..literal.len().min(held.len())];
+        let value = held.get(..literal.len()).unwrap_or(held);
         if value != literal {
             self.push(field, (slot, at), place, value, false);
         }
@@ -378,8 +389,10 @@ impl Found {
         self.text(F::OptionsName, of(F::OptionsName), &f.options_name);
         // The words of the root block follow one another.
         for (k, field) in [(0, F::Root0), (1, F::Root1), (4, F::Root4)] {
-            let at = of(F::Root0).1 + 4 * k;
-            self.bytes(field, (0, at), 0, &word(f.root[k]));
+            let at = of(F::Root0).1.saturating_add(4_usize.saturating_mul(k));
+            if let Some(&root) = f.root.get(k) {
+                self.bytes(field, (0, at), 0, &word(root));
+            }
         }
         self.bytes(F::Z70, of(F::Z70), 0, &f.z70);
         self.bytes(F::FontsPre, of(F::FontsPre), 0, &f.fonts_pre);
@@ -527,7 +540,7 @@ pub(crate) fn gather(mut found: Found, p: &Parts<'_>) -> Gathered {
         add(ptr.id(), ConstOwner::Layer(k), 0, OwnerKind::Layer);
     }
     for (k, ptr) in f.line_styles.iter().enumerate() {
-        add(ptr.id(), ConstOwner::File, k as u32, OwnerKind::File);
+        add(ptr.id(), ConstOwner::File, ordinal(k), OwnerKind::File);
     }
     let view = ConstOwner::Camera(Site::View);
     add(f.camera.id(), view, 0, OwnerKind::Camera);
@@ -582,10 +595,10 @@ pub(crate) fn gather(mut found: Found, p: &Parts<'_>) -> Gathered {
         for (k, (mark, w)) in marks.enumerate() {
             for id in [Some(mark), w.image.id()].into_iter().flatten() {
                 match listed.insert(id, owner) {
-                    None => add(Some(id), owner, k as u32, OwnerKind::Style),
+                    None => add(Some(id), owner, ordinal(k), OwnerKind::Style),
                     Some(last) if last != owner => {
                         let others = out.sharing.entry(id).or_default();
-                        others.push((owner, k as u32));
+                        others.push((owner, ordinal(k)));
                     }
                     Some(_) => {}
                 }
@@ -594,7 +607,12 @@ pub(crate) fn gather(mut found: Found, p: &Parts<'_>) -> Gathered {
         let strokes = s.items.iter().filter_map(|i| i.strokes.as_deref());
         let images = strokes.flat_map(|st| &st.images);
         for (k, ptr) in images.enumerate() {
-            add(ptr.id(), owner, STROKES + k as u32, OwnerKind::Style);
+            add(
+                ptr.id(),
+                owner,
+                STROKES.saturating_add(ordinal(k)),
+                OwnerKind::Style,
+            );
         }
     }
     out.slots = slots;
@@ -648,10 +666,10 @@ fn line_styles(found: &mut Found, p: &Parts<'_>) {
     }
     let list = place_of(found, F::LineStyleCount);
     if all.len() > names.len() {
-        let held = (all.len() as u32).to_le_bytes();
+        let held = ordinal(all.len()).to_le_bytes();
         found.push(F::LineStyleCount, (0, list), 0, &held, true);
     }
-    let first = &all[..all.len().min(names.len())];
+    let first = all.get(..names.len()).unwrap_or(&all);
     let texts: Vec<[String; 2]> = (first.iter())
         .map(|(_, l)| [l.name.text(), l.pattern.text()])
         .collect();
@@ -664,12 +682,17 @@ fn line_styles(found: &mut Found, p: &Parts<'_>) {
     if reordered {
         found.push(F::LineStyleOrder, (0, list), 0, &[], true);
     }
-    for (k, ((id, l), [name, pattern])) in first.iter().zip(&texts).enumerate() {
+    let styles = first.iter().zip(&texts).zip(&places);
+    for (k, (((id, l), [name, pattern]), &named)) in styles.enumerate() {
         // Under another order a style is written at its stock place.
-        let place = places[k].filter(|_| reordered).unwrap_or(k);
+        let place = named.filter(|_| reordered).unwrap_or(k);
+        let (Some(&stock_name), Some(&stock_pattern)) = (names.get(place), patterns.get(place))
+        else {
+            continue;
+        };
         for (field, held, stock) in [
-            (F::LineStyleName, name, names[place]),
-            (F::LineStylePattern, pattern, patterns[place]),
+            (F::LineStyleName, name, stock_name),
+            (F::LineStylePattern, pattern, stock_pattern),
         ] {
             if held.as_bytes() != stock {
                 let at = offsets.get(id).copied().unwrap_or(list);
@@ -682,7 +705,7 @@ fn line_styles(found: &mut Found, p: &Parts<'_>) {
             }
         }
     }
-    let past: HashSet<u32> = all[first.len()..].iter().map(|x| x.0).collect();
+    let past: HashSet<u32> = all.iter().skip(first.len()).map(|x| x.0).collect();
     found.odd.retain(|o| !past.contains(&o.slot));
     for odd in &mut found.odd {
         if odd.field == F::LineStyleScales {
@@ -777,8 +800,9 @@ impl<'a> Lists<'a> {
             all.map(|def_index| {
                 let of = container(def_index)?;
                 let next = counts.entry(of).or_default();
-                *next += 1;
-                Some((of, *next - 1))
+                let place = *next;
+                *next = next.saturating_add(1);
+                Some((of, place))
             })
             .collect()
         };
@@ -835,12 +859,20 @@ pub(crate) struct Place {
 /// The places asked for, by slot.
 pub(crate) type Places = HashMap<usize, Place>;
 
+/// A place in a list read from a file as an ordinal. A list is no longer
+/// than the file's `u32` counts, so none saturates.
+fn ordinal(k: usize) -> u32 {
+    u32::try_from(k).unwrap_or(u32::MAX)
+}
+
 /// The row of `field` where `kind` owns the value, or the field's first.
-fn row_of(field: F, kind: Option<OwnerKind>) -> usize {
+// bound: the fields passed are the table's own, and each has a row.
+#[allow(clippy::panic)]
+fn row_of(field: F, kind: Option<OwnerKind>) -> (usize, &'static constants::StreamConstant) {
     let rows = || (constants::STREAM.iter().enumerate()).filter(|(_, r)| r.field == field);
     let held = rows().find(|(_, r)| Some(r.owner) == kind);
     match held.or_else(|| rows().next()) {
-        Some((i, _)) => i,
+        Some(found) => found,
         None => panic!("no stream row for {field:?}"),
     }
 }
@@ -893,7 +925,7 @@ impl Gathered {
             };
             for (k, &c) in held.iter().enumerate() {
                 if c != u8::from(k == outer) {
-                    (self.found).push(F::LoopOuter, (slot, at), k as u32, &[c], true);
+                    (self.found).push(F::LoopOuter, (slot, at), ordinal(k), &[c], true);
                 }
             }
         }
@@ -935,7 +967,7 @@ impl Gathered {
     pub(crate) fn settle(mut self, model: &RawModel, places: &Places, reader: &mut Reader) {
         self.derived(model, places);
         let mut lists = Lists::of(model);
-        let row = row_of(F::DibQualityMaterial, None);
+        let (row, _) = row_of(F::DibQualityMaterial, None);
         for (k, image, quality) in std::mem::take(&mut self.qualities) {
             let odd = self.found.odd.iter();
             let mut odd = odd.filter(|o| o.field == F::DibQuality && o.slot == image);
@@ -952,8 +984,8 @@ impl Gathered {
                 continue;
             }
             let mut kept = false;
-            let first = row_of(odd.field, None);
-            if !odd.lost && constants::STREAM[first].handling == Handling::Carry {
+            let (first, usual) = row_of(odd.field, None);
+            if !odd.lost && usual.handling == Handling::Carry {
                 let key = |row: usize, owner: ConstOwner, ordinal: u32| ConstKey {
                     table: TableId::Stream(row),
                     owner,
@@ -963,9 +995,9 @@ impl Gathered {
                     reader.keep_shared(keys, odd.at, &odd.value);
                     kept = true;
                 };
-                match constants::STREAM[first].owner {
+                match usual.owner {
                     _ if odd.slot == 0 => {
-                        let row = row_of(odd.field, Some(OwnerKind::File));
+                        let (row, _) = row_of(odd.field, Some(OwnerKind::File));
                         keep(&[key(row, ConstOwner::File, odd.place)]);
                     }
                     OwnerKind::Entities(_) => {
@@ -975,8 +1007,10 @@ impl Gathered {
                         if let Some((kind, container, at)) = held {
                             let at = match (odd.field, kind) {
                                 // Two anchors each.
-                                (F::AnchorFour, EntityKind::Dimension) => 2 * at as u32 + odd.place,
-                                _ => at as u32,
+                                (F::AnchorFour, EntityKind::Dimension) => {
+                                    ordinal(at).saturating_mul(2).saturating_add(odd.place)
+                                }
+                                _ => ordinal(at),
                             };
                             keep(&[key(first, ConstOwner::Entities { container, kind }, at)]);
                         }
@@ -989,7 +1023,7 @@ impl Gathered {
                                 keep(&[]);
                                 continue;
                             }
-                            let row = row_of(odd.field, Some(kind));
+                            let (row, _) = row_of(odd.field, Some(kind));
                             let mut keys = vec![key(row, owner, place)];
                             if kind == OwnerKind::Style && place < STROKES {
                                 let others = self.sharing.get(&odd.slot).into_iter().flatten();
@@ -1001,8 +1035,7 @@ impl Gathered {
                 }
             }
             if !kept {
-                let class = constants::STREAM[first].class;
-                reader.report(class, odd.at, odd.value.len());
+                reader.report(usual.class, odd.at, odd.value.len());
             }
         }
     }

@@ -12,6 +12,17 @@
 //! presence-masked persistent id, which the codec reads and writes only
 //! in a release that stores it (§14, [`Release::has_pids`]).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 
 use crate::budget::Budget;
@@ -103,10 +114,13 @@ pub(crate) struct Constant {
 
 impl Constant {
     /// The bytes the writer writes there.
+    // bound: the rendering fields of the table hold a literal for the release 6 row, and a
+    // tail constant starts at 0 and is no longer than the tail.
+    #[allow(clippy::expect_used, clippy::indexing_slicing)]
     pub fn written(&self) -> &'static [u8] {
         use crate::constants::{stream_literal, StreamField, RENDERING_TAIL};
         match self.off17.checked_sub(crate::stream_file::RENDERING_LEN) {
-            Some(at) => &RENDERING_TAIL[at..at + self.len],
+            Some(at) => &RENDERING_TAIL[at..at.saturating_add(self.len)],
             None => stream_literal(StreamField::RenderingView(self.off17), crate::Release::R6)
                 .expect("a rendering field the table holds"),
         }
@@ -302,16 +316,16 @@ impl<'a> Ar<'a> {
         for (off17, len) in crate::constants::rendering_fields() {
             let mut held = start;
             for &(a, b) in parts {
-                if a <= off17 && off17 + len <= b {
+                if a <= off17 && off17.saturating_add(len) <= b {
                     collected.constants.push(Constant {
                         slot,
                         off17,
-                        at: held + off17 - a,
+                        at: held.saturating_add(off17.saturating_sub(a)),
                         len,
                     });
                     break;
                 }
-                held += b - a;
+                held = held.saturating_add(b.saturating_sub(a));
             }
         }
     }
@@ -354,7 +368,9 @@ impl<'a> Ar<'a> {
     pub fn mark(&mut self, k: usize) {
         let pos = self.pos;
         if let Some(f) = self.frame() {
-            f.marks[k] = pos;
+            if let Some(mark) = f.marks.get_mut(k) {
+                *mark = pos;
+            }
         }
     }
 
@@ -483,7 +499,9 @@ impl<'a> Ar<'a> {
 
     /// The bytes not yet read (empty when writing).
     pub fn rest(&self) -> &[u8] {
-        self.rd.map(|d| &d[self.pos.min(d.len())..]).unwrap_or(&[])
+        self.rd
+            .and_then(|d| d.get(self.pos.min(d.len())..))
+            .unwrap_or(&[])
     }
 
     /// Writing: the slot each object (by id) was written at.
@@ -519,14 +537,14 @@ impl<'a> Ar<'a> {
     pub fn bytes(&mut self, v: &mut [u8]) -> R {
         match self.rd {
             Some(d) => {
-                let end = self
+                let held = self
                     .pos
                     .checked_add(v.len())
-                    .filter(|&e| e <= d.len())
+                    .and_then(|end| d.get(self.pos..end))
                     .ok_or_else(|| Error::truncated(format!("stream ends at {:#x}", self.pos)))?;
                 self.charge(v.len())?;
-                v.copy_from_slice(&d[self.pos..end]);
-                self.pos = end;
+                v.copy_from_slice(held);
+                self.pos = self.pos.saturating_add(held.len());
             }
             None => self.out.extend_from_slice(v),
         }
@@ -537,16 +555,16 @@ impl<'a> Ar<'a> {
     pub fn vec(&mut self, v: &mut Vec<u8>, n: usize) -> R {
         match self.rd {
             Some(d) => {
-                let end = self
+                let held = self
                     .pos
                     .checked_add(n)
-                    .filter(|&e| e <= d.len())
+                    .and_then(|end| d.get(self.pos..end))
                     .ok_or_else(|| Error::truncated(format!("stream ends at {:#x}", self.pos)))?;
                 self.charge(n)?;
                 self.reserve(n)?;
                 v.clear();
-                v.extend_from_slice(&d[self.pos..end]);
-                self.pos = end;
+                v.extend_from_slice(held);
+                self.pos = self.pos.saturating_add(held.len());
             }
             None => {
                 if v.len() != n {
@@ -609,7 +627,7 @@ impl<'a> Ar<'a> {
         if self.reading() && n > self.remaining() {
             return truncated(format!(
                 "count {n} at {:#x} exceeds the {} bytes that remain",
-                self.pos - 4,
+                self.pos.saturating_sub(4),
                 self.remaining()
             ));
         }
@@ -652,7 +670,7 @@ impl<'a> Ar<'a> {
             }
             // The bytes, then the units made of them.
             self.reserve(n.saturating_mul(4))?;
-            let mut raw = vec![0u8; n * 2];
+            let mut raw = vec![0u8; n.saturating_mul(2)];
             self.bytes(&mut raw)?;
             v.0 = raw
                 .as_chunks::<2>()
@@ -663,11 +681,11 @@ impl<'a> Ar<'a> {
         } else {
             let n = v.0.len();
             self.out.extend_from_slice(&[0xFF, 0xFE, 0xFF]);
-            if n < 0xFF {
-                self.out.push(n as u8);
-            } else if n < 0xFFFF {
+            if let Some(short) = u8::try_from(n).ok().filter(|&n| n < 0xFF) {
+                self.out.push(short);
+            } else if let Some(word) = u16::try_from(n).ok().filter(|&n| n < 0xFFFF) {
                 self.out.push(0xFF);
-                self.out.extend_from_slice(&(n as u16).to_le_bytes());
+                self.out.extend_from_slice(&word.to_le_bytes());
             } else {
                 let n32 = u32::try_from(n)
                     .map_err(|_| Error::limit("string exceeds the u32 length".into()))?;
@@ -717,20 +735,24 @@ impl<'a> Ar<'a> {
             let mut raw = vec![0u8; n];
             let body = self.pos;
             self.bytes(&mut raw)?;
-            self.high_bytes += raw.iter().filter(|b| **b >= 0x80).count();
+            let high = raw.iter().filter(|b| **b >= 0x80).count();
+            self.high_bytes = self.high_bytes.saturating_add(high);
             if self.high_first.is_none() {
-                self.high_first = raw.iter().position(|b| *b >= 0x80).map(|i| body + i);
+                self.high_first = raw
+                    .iter()
+                    .position(|b| *b >= 0x80)
+                    .map(|i| body.saturating_add(i));
             }
             v.0 = raw.iter().map(|&b| u16::from(b)).collect();
         } else {
             let n = v.0.len();
             // A length of 0xFFFE after 0xFF is the UTF-16 marker, so the
             // WORD form stops below it and the DWORD form takes over.
-            if n < 0xFF {
-                self.out.push(n as u8);
-            } else if n < 0xFFFE {
+            if let Some(short) = u8::try_from(n).ok().filter(|&n| n < 0xFF) {
+                self.out.push(short);
+            } else if let Some(word) = u16::try_from(n).ok().filter(|&n| n < 0xFFFE) {
                 self.out.push(0xFF);
-                self.out.extend_from_slice(&(n as u16).to_le_bytes());
+                self.out.extend_from_slice(&word.to_le_bytes());
             } else {
                 let n32 = u32::try_from(n)
                     .map_err(|_| Error::limit("string exceeds the u32 length".into()))?;
@@ -765,14 +787,14 @@ impl<'a> Ar<'a> {
                 return damaged(format!("persistent id mask {mask:#x} at {at:#x}"));
             }
             let mut pid = 0u32;
-            for k in 0..4 {
+            for k in 0..4u32 {
                 if mask & (1 << k) != 0 {
                     let mut b = 0u8;
                     self.u8(&mut b)?;
                     if b == 0 {
                         return damaged(format!("persistent id at {at:#x} stores a zero byte"));
                     }
-                    pid |= u32::from(b) << (8 * k);
+                    pid |= u32::from(b) << k.saturating_mul(8);
                 }
             }
             *v = pid;
@@ -801,7 +823,7 @@ impl<'a> Ar<'a> {
     /// and the texts of the errors are in functions of their own
     /// (`#[inline(never)]`).
     pub fn ptr(&mut self, p: &mut Ptr) -> R {
-        self.depth += 1;
+        self.depth = self.depth.saturating_add(1);
         let r = if self.depth > MAX_DEPTH {
             Err(self.too_deep())
         } else if self.reading() {
@@ -809,7 +831,7 @@ impl<'a> Ar<'a> {
         } else {
             self.write_ptr(p)
         };
-        self.depth -= 1;
+        self.depth = self.depth.saturating_sub(1);
         r
     }
 
@@ -887,8 +909,8 @@ impl<'a> Ar<'a> {
                 if self.schemas.insert(name.clone(), schema).is_some() {
                     return damaged(format!("class {name} declared twice, at {at:#x}"));
                 }
-                self.slots += 1;
-                self.class_at.insert(self.slots, class);
+                let slot = self.take_slot()?;
+                self.class_at.insert(slot, class);
                 if let Some(c) = self.collected.as_mut() {
                     c.map.push(crate::carchive::Slot::Class(class.to_string()));
                 }
@@ -909,12 +931,11 @@ impl<'a> Ar<'a> {
                 return Ok(None);
             }
         };
-        self.slots += 1;
-        let id = self.slots;
+        let id = self.take_slot()?;
         self.object_at.insert(id, class);
         let body = Body::new(class)
             .ok_or_else(|| Error::damaged(format!("no layout for class {class} at {at:#x}")))?;
-        self.reserve(OBJECT + body.boxed())?;
+        self.reserve(OBJECT.saturating_add(body.boxed()))?;
         if let Some(c) = self.collected.as_mut() {
             // The slot is taken before the body is read: the objects
             // inside it take the slots that follow.
@@ -947,8 +968,11 @@ impl<'a> Ar<'a> {
         };
         let Obj { id, body } = *object;
         (frame.end, frame.last) = (self.pos, self.slots);
-        c.map[id as usize] =
-            crate::carchive::Slot::Object(crate::stream_read::entity(&body, &frame, c.release));
+        // The slot was pushed when the object was opened.
+        let Some(held) = c.map.get_mut(id as usize) else {
+            return Err(Error::damaged(format!("slot {id} of {at:#x} is not held")));
+        };
+        *held = crate::carchive::Slot::Object(crate::stream_read::entity(&body, &frame, c.release));
         if let Some(container) = crate::stream_read::attributes_of(&body) {
             c.attributes.push((id, container));
         }
@@ -1017,11 +1041,12 @@ impl<'a> Ar<'a> {
                         "reference to object {id}, which is not written yet"
                     ))
                 })?;
-                if slot < u32::from(W_BIG) {
-                    self.out.extend_from_slice(&(slot as u16).to_le_bytes());
-                } else {
-                    self.out.extend_from_slice(&W_BIG.to_le_bytes());
-                    self.out.extend_from_slice(&slot.to_le_bytes());
+                match u16::try_from(slot).ok().filter(|&s| s < W_BIG) {
+                    Some(short) => self.out.extend_from_slice(&short.to_le_bytes()),
+                    None => {
+                        self.out.extend_from_slice(&W_BIG.to_le_bytes());
+                        self.out.extend_from_slice(&slot.to_le_bytes());
+                    }
                 }
             }
         }
@@ -1038,23 +1063,25 @@ impl<'a> Ar<'a> {
                     .schemas
                     .get(class)
                     .ok_or_else(|| Error::invalid_model(format!("no schema for class {class}")))?;
+                let len = u16::try_from(class.len())
+                    .map_err(|_| Error::limit("class name exceeds the u16 length".into()))?;
                 self.out.extend_from_slice(&W_NEW_CLASS.to_le_bytes());
                 self.out.extend_from_slice(&schema.to_le_bytes());
-                self.out
-                    .extend_from_slice(&(class.len() as u16).to_le_bytes());
+                self.out.extend_from_slice(&len.to_le_bytes());
                 self.out.extend_from_slice(class.as_bytes());
-                self.slots += 1;
-                self.slot_of_class.insert(class, self.slots);
+                let slot = self.take_slot()?;
+                self.slot_of_class.insert(class, slot);
             }
-            Some(c) if c < u32::from(W_BIG) => {
-                self.out
-                    .extend_from_slice(&(0x8000 | c as u16).to_le_bytes());
-            }
-            Some(c) => {
-                self.out.extend_from_slice(&W_BIG.to_le_bytes());
-                self.out
-                    .extend_from_slice(&(DW_BIG_CLASS | c).to_le_bytes());
-            }
+            Some(c) => match u16::try_from(c).ok().filter(|&s| s < W_BIG) {
+                Some(short) => {
+                    self.out.extend_from_slice(&(0x8000 | short).to_le_bytes());
+                }
+                None => {
+                    self.out.extend_from_slice(&W_BIG.to_le_bytes());
+                    self.out
+                        .extend_from_slice(&(DW_BIG_CLASS | c).to_le_bytes());
+                }
+            },
         }
         self.slots = self
             .slots
@@ -1065,6 +1092,15 @@ impl<'a> Ar<'a> {
             return invalid_model(format!("object id {} is written twice", o.id));
         }
         Ok(())
+    }
+
+    /// Assign the next slot of the store map.
+    fn take_slot(&mut self) -> R<u32> {
+        self.slots = self
+            .slots
+            .checked_add(1)
+            .ok_or_else(|| Error::limit("the store map is full".into()))?;
+        Ok(self.slots)
     }
 
     /// An object held in place of a pointer, by a release whose stream
@@ -1079,11 +1115,13 @@ impl<'a> Ar<'a> {
     pub fn inline(&mut self, p: &mut Ptr, class: &'static str) -> R {
         let at = self.pos();
         if self.reading() {
-            self.inlined += 1;
-            let id = INLINE_IDS + self.inlined;
+            let (inlined, id) = (self.inlined.checked_add(1))
+                .and_then(|n| Some((n, INLINE_IDS.checked_add(n)?)))
+                .ok_or_else(|| Error::limit("too many objects read in place".into()))?;
+            self.inlined = inlined;
             let mut body = Body::new(class)
                 .ok_or_else(|| Error::damaged(format!("no layout for class {class} at {at:#x}")))?;
-            self.reserve(OBJECT + body.boxed())?;
+            self.reserve(OBJECT.saturating_add(body.boxed()))?;
             crate::stream_file::layout(self, &mut body)
                 .map_err(|e| e.prefixed(&format!("{class} in place at {at:#x}: ")))?;
             if let Some(c) = self.collected.as_mut() {

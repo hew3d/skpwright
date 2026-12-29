@@ -7,6 +7,17 @@
 //! compares the owner's tabled records; the builder writes the constants and
 //! then puts the values kept in their places ([`Carried::place_constants`]).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -34,6 +45,8 @@ pub(crate) enum TableId {
 }
 
 impl TableId {
+    // bound: a `TableId` is built only from a position in its own table.
+    #[allow(clippy::indexing_slicing)]
     pub(crate) fn class(self) -> &'static str {
         match self {
             TableId::Archive(i) => ARCHIVE[i].class,
@@ -44,6 +57,8 @@ impl TableId {
 
     /// The row of the attribute (or, with `attribute` empty, the element)
     /// of `document`.
+    // bound: every caller names a row of the XML table by a literal key.
+    #[allow(clippy::panic)]
     pub(crate) fn xml(document: XmlDocument, element: &str, attribute: &str) -> TableId {
         let at = XML.iter().position(|r| {
             r.document == document && r.element == element && r.attribute == attribute
@@ -96,15 +111,15 @@ impl ConstKey {
     /// current view's when the file owns it.
     fn is_watermark(&self) -> bool {
         match self.table {
-            TableId::Archive(i) => ARCHIVE[i].path.contains(&WATERMARK),
-            TableId::Xml(i) => XML[i].element == "screenimage",
-            TableId::Stream(i) => match STREAM[i].field {
+            TableId::Archive(i) => ARCHIVE.get(i).is_some_and(|r| r.path.contains(&WATERMARK)),
+            TableId::Xml(i) => XML.get(i).is_some_and(|r| r.element == "screenimage"),
+            TableId::Stream(i) => STREAM.get(i).is_some_and(|r| match r.field {
                 StreamField::WatermarkZero | StreamField::WatermarkBackground => true,
                 StreamField::DibQuality | StreamField::DibSubtype => {
-                    STREAM[i].owner == OwnerKind::Style && self.ordinal < STROKES
+                    r.owner == OwnerKind::Style && self.ordinal < STROKES
                 }
                 _ => false,
-            },
+            }),
         }
     }
 
@@ -407,7 +422,7 @@ impl<'a> Prints<'a> {
         }
         if let ConstOwner::Entities { .. } = key.owner {
             let (print, len) = self.entities(key.owner)?;
-            let len = key.places_each() as usize * len;
+            let len = (key.places_each() as usize).saturating_mul(len);
             return ((key.ordinal as usize) < len).then_some(print);
         }
         let model = self.model;
@@ -501,11 +516,13 @@ fn child(r: Rec<'_>, tag: u16) -> Option<Rec<'_>> {
     let mut at = 0;
     loop {
         r.budget.charge(1).ok()?;
-        let head = r.data.get(at..at + 6)?;
-        let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
-        let data = r.data.get(at + 6..(at + 6).checked_add(len)?)?;
-        if u16::from_le_bytes([head[0], head[1]]) == tag {
-            let off = r.off + at + 6;
+        let &[t0, t1, l0, l1, l2, l3] = r.data.get(at..)?.first_chunk::<6>()?;
+        let len = u32::from_le_bytes([l0, l1, l2, l3]) as usize;
+        let start = at.checked_add(6)?;
+        let end = start.checked_add(len)?;
+        let data = r.data.get(start..end)?;
+        if u16::from_le_bytes([t0, t1]) == tag {
+            let off = r.off.saturating_add(start);
             let budget = r.budget;
             return Some(Rec {
                 tag,
@@ -514,7 +531,7 @@ fn child(r: Rec<'_>, tag: u16) -> Option<Rec<'_>> {
                 budget,
             });
         }
-        at += 6 + len;
+        at = end;
     }
 }
 
@@ -621,11 +638,15 @@ impl Reader {
     /// Compare the tabled records of `owner`, read from `node`.
     pub(crate) fn compare(&mut self, base: Base, node: &Node<'_>, owner: ConstOwner, ordinal: u32) {
         let at = Base::ALL.iter().position(|b| *b == base).unwrap_or(0);
-        let rows = std::mem::take(&mut self.rows[at]);
+        let Some(rows) = self.rows.get_mut(at).map(std::mem::take) else {
+            return;
+        };
         // Rows side by side are often of one parent record.
         let mut parent: (&[u16], Option<Rec<'_>>) = (&[], None);
         for &(i, path) in &rows {
-            let row = &ARCHIVE[i];
+            let Some(row) = ARCHIVE.get(i) else {
+                continue;
+            };
             let Some((&tag, above)) = path.split_last() else {
                 continue;
             };
@@ -643,9 +664,12 @@ impl Reader {
                 Written::PerOrdinal(v) => v.get(ordinal as usize).is_some_and(|b| *b == r.data),
                 Written::HatchBlock(b) => {
                     let mut block = b.to_vec();
-                    let beside = [&path[..path.len() - 1], &[0x7373]].concat();
+                    let beside = [above, &[0x7373]].concat();
                     if let Some(c) = below(node, &beside).filter(|c| c.data.len() == 4) {
-                        block[HATCH_COLOUR].copy_from_slice(c.data);
+                        // The range and the record are both four bytes.
+                        if let Some(colour) = block.get_mut(HATCH_COLOUR) {
+                            colour.copy_from_slice(c.data);
+                        }
                     }
                     r.data == block
                 }
@@ -664,7 +688,7 @@ impl Reader {
             let start = if row.section == Section::MetaDat {
                 0
             } else {
-                r.off - 6
+                r.record_at()
             };
             match row.handling {
                 Handling::Carry => {
@@ -676,10 +700,12 @@ impl Reader {
                     };
                     self.keep(key, start, r.data);
                 }
-                Handling::ReportOnly => self.report(row.class, start, r.data.len() + 6),
+                Handling::ReportOnly => self.report(row.class, start, r.record_len()),
             }
         }
-        self.rows[at] = rows;
+        if let Some(place) = self.rows.get_mut(at) {
+            *place = rows;
+        }
     }
 
     /// Compare the line styles of the file, `list` holding their records.
@@ -690,9 +716,9 @@ impl Reader {
         let all: Vec<Rec<'_>> = list.all(LINE_STYLE).collect();
         if let Some(r) = all.get(stock.len()) {
             let class = "constant line style list length";
-            self.report(class, r.off - 6, r.data.len() + 6);
+            self.report(class, r.record_at(), r.record_len());
         }
-        let first = &all[..all.len().min(stock.len())];
+        let first = all.get(..stock.len()).unwrap_or(&all);
         let places: Vec<Option<usize>> = first
             .iter()
             .map(|r| {
@@ -703,19 +729,22 @@ impl Reader {
         let distinct: BTreeSet<usize> = places.iter().flatten().copied().collect();
         let reordered =
             distinct.len() == stock.len() && !places.iter().copied().eq((0..stock.len()).map(Some));
-        if reordered {
+        if let Some(r) = first.first().filter(|_| reordered) {
             let class = "constant line style list order";
-            self.report(class, first[0].off - 6, first[0].data.len() + 6);
+            self.report(class, r.record_at(), r.record_len());
         }
         for (k, r) in first.iter().enumerate() {
             let Ok(node) = Node::of(*r) else { continue };
             let held = reordered.then(|| std::mem::take(&mut self.kept));
             // Under another order a style is written at its stock place.
-            let place = places[k].filter(|_| reordered).unwrap_or(k);
-            self.compare(Base::LineStyle, &node, ConstOwner::File, place as u32);
+            let stocked = places.get(k).copied().flatten();
+            let place = stocked.filter(|_| reordered).unwrap_or(k);
+            if let Ok(place) = u32::try_from(place) {
+                self.compare(Base::LineStyle, &node, ConstOwner::File, place);
+            }
             if let Some(held) = held {
                 for (key, (at, value)) in std::mem::replace(&mut self.kept, held) {
-                    self.report(key.table.class(), at, value.len() + 6);
+                    self.report(key.table.class(), at, value.len().saturating_add(6));
                 }
             }
         }
@@ -745,8 +774,9 @@ impl Reader {
     ) {
         let table = TableId::xml(document, element, attribute);
         let TableId::Xml(row) = table else { return };
+        let Some(rule) = XML.get(row) else { return };
         match value {
-            Some(v) if XML[row].value != Some(v) => match XML[row].handling {
+            Some(v) if rule.value != Some(v) => match rule.handling {
                 Handling::Carry => {
                     let key = ConstKey {
                         table,
@@ -755,7 +785,7 @@ impl Reader {
                     };
                     self.keep(key, 0, v.as_bytes());
                 }
-                Handling::ReportOnly => self.report(XML[row].class, 0, v.len()),
+                Handling::ReportOnly => self.report(rule.class, 0, v.len()),
             },
             _ => {}
         }
@@ -829,8 +859,9 @@ impl Reader {
                     let TableId::Xml(row) = TableId::xml(D, "material", attribute) else {
                         continue;
                     };
-                    if XML[row].value != Some(v.as_str()) {
-                        self.report(XML[row].class, 0, v.len());
+                    let Some(rule) = XML.get(row) else { continue };
+                    if rule.value != Some(v.as_str()) {
+                        self.report(rule.class, 0, v.len());
                     }
                 }
                 _ => self.xml(place, owner, 0, value.as_deref()),
@@ -848,11 +879,13 @@ impl Reader {
     pub(crate) fn style(&mut self, xml: &StyleXml, document: XmlDocument, owner: ConstOwner) {
         for (k, found) in xml.info_found.iter().enumerate() {
             let place = (document, "screenimage", "info_found");
-            self.xml(place, owner, k as u32, found.as_deref());
+            if let Ok(k) = u32::try_from(k) {
+                self.xml(place, owner, k, found.as_deref());
+            }
         }
         // The strokes' images are numbered from 1.
         for (k, id) in xml.stroke_ids.iter().enumerate() {
-            let other = (id.as_deref()).filter(|id| id.parse::<usize>() != Ok(k + 1));
+            let other = (id.as_deref()).filter(|id| id.parse::<usize>() != Ok(k.saturating_add(1)));
             self.xml((document, "image", "id"), owner, 0, other);
         }
         let Some(item) = &xml.hatch_item else { return };
@@ -934,10 +967,13 @@ impl Reader {
                 let image = w.image_bytes.as_deref().map(image_print);
                 let keys = listed.entry((&w.name, image)).or_default();
                 if keys.last().is_none_or(|key| key.owner != owner) {
+                    let Ok(ordinal) = u32::try_from(k) else {
+                        continue;
+                    };
                     keys.push(ConstKey {
                         table: TableId::Archive(row),
                         owner,
-                        ordinal: k as u32,
+                        ordinal,
                     });
                 }
             }
@@ -946,8 +982,11 @@ impl Reader {
             let record = named.get(&r.off);
             let keys = record.and_then(|(name, image)| listed.get(&(name.as_str(), *image)));
             match keys {
-                Some(keys) => self.keep_shared(keys, r.off - 6, r.data),
-                None => self.report(ARCHIVE[row].class, r.off - 6, r.data.len() + 6),
+                Some(keys) => self.keep_shared(keys, r.record_at(), r.data),
+                None => {
+                    let class = TableId::Archive(row).class();
+                    self.report(class, r.record_at(), r.record_len());
+                }
             }
         }
     }
@@ -976,7 +1015,7 @@ impl Reader {
                 if matches!(key.owner, ConstOwner::Entities { .. })
                     || matches!(key.table, TableId::Stream(_))
                 {
-                    lost.push(another_value(class, at, value.len() + 6));
+                    lost.push(another_value(class, at, value.len().saturating_add(6)));
                 }
                 continue;
             };
@@ -992,15 +1031,17 @@ impl Reader {
                     offsets: BTreeSet::new(),
                     elsewhere: 0,
                 });
-                seen.len() - 1
+                seen.len().saturating_sub(1)
             });
             // A record two owners share is one value.
-            if at == 0 {
-                seen[i].elsewhere += 1;
-            } else {
-                seen[i].offsets.insert(at);
+            if let Some(seen) = seen.get_mut(i) {
+                if at == 0 {
+                    seen.elsewhere = seen.elsewhere.saturating_add(1);
+                } else {
+                    seen.offsets.insert(at);
+                }
+                seen.first = seen.first.min(at);
             }
-            seen[i].first = seen[i].first.min(at);
             let others: Vec<_> = (shared.remove(&key).into_iter().flatten())
                 .filter_map(|other| Some((other, prints.of(&other)?)))
                 .collect();
@@ -1012,7 +1053,7 @@ impl Reader {
         let unusual = seen.into_iter().map(|s| Diagnostic::UnusualValue {
             class: s.class.to_string(),
             at: s.first,
-            count: s.offsets.len() + s.elsewhere,
+            count: s.offsets.len().saturating_add(s.elsewhere),
         });
         unusual.chain(lost).collect()
     }
@@ -1045,7 +1086,8 @@ impl Carried {
             key.owner = match key.owner {
                 O::File => {
                     if key.is_watermark() {
-                        key.ordinal = taken.watermarks.moved(key.ordinal as usize)? as u32;
+                        let moved = taken.watermarks.moved(key.ordinal as usize)?;
+                        key.ordinal = u32::try_from(moved).ok()?;
                     }
                     O::File
                 }
@@ -1255,7 +1297,9 @@ impl Carried {
     /// Drop the constants whose record the build `row` does not hold.
     pub(super) fn drop_constants_for(&mut self, row: &Row) {
         self.constants.retain(|key, _| match key.table {
-            TableId::Archive(i) => ARCHIVE[i].gate.is_none_or(|rule| row.has(rule)),
+            TableId::Archive(i) => ARCHIVE
+                .get(i)
+                .is_some_and(|c| c.gate.is_none_or(|rule| row.has(rule))),
             TableId::Xml(_) | TableId::Stream(_) => true,
         });
     }
@@ -1292,7 +1336,9 @@ impl Carried {
     pub(super) fn undecoded_constants(&self, add: &mut dyn FnMut(&str, String)) {
         for (key, kept) in &self.constants {
             let counted = matches!(key.table, TableId::Archive(i)
-                if matches!(ARCHIVE[i].written, Written::Bytes(_) | Written::Derived));
+            if ARCHIVE.get(i).is_some_and(|r| {
+                matches!(r.written, Written::Bytes(_) | Written::Derived)
+            }));
             if !counted && !key.is_shared_quality(&kept.value) {
                 add(key.table.class(), format!("{:?}", kept.value));
             }
@@ -1381,11 +1427,11 @@ fn replaced(data: &[u8], path: &[u16], value: &[u8]) -> Option<Vec<u8>> {
         [] => value.to_vec(),
         _ => replaced(held.data, rest, value)?,
     };
-    let end = held.off + held.data.len();
-    let mut out = data[..held.off - 4].to_vec();
-    out.extend((new.len() as u32).to_le_bytes());
+    let end = held.off.checked_add(held.data.len())?;
+    let mut out = data.get(..held.off.checked_sub(4)?)?.to_vec();
+    out.extend(u32::try_from(new.len()).ok()?.to_le_bytes());
     out.extend(new);
-    out.extend(&data[end..]);
+    out.extend(data.get(end..)?);
     Some(out)
 }
 
@@ -1409,19 +1455,25 @@ impl Carried {
             let TableId::Archive(i) = key.table else {
                 continue;
             };
-            let row = &ARCHIVE[i];
+            let Some(row) = ARCHIVE.get(i) else {
+                continue;
+            };
             if row.section != Section::ModelDat || matches!(key.owner, ConstOwner::Entities { .. })
             {
                 continue;
             }
             let mut element = elements.element(key, row.path);
-            let mut below = row.path[1..].iter().enumerate();
+            let Some(rest) = row.path.get(1..) else {
+                continue;
+            };
+            let mut below = rest.iter().enumerate();
             let held = below.try_fold(&mut *top, |r, (depth, &tag)| {
                 let kids = r.children_mut()?;
                 match element {
                     Some((list, nth)) if list == tag => {
                         element = None;
-                        let all = lists.entry(&row.path[..depth + 2]).or_insert_with(|| {
+                        let list_path = row.path.get(..depth.saturating_add(2))?;
+                        let all = lists.entry(list_path).or_insert_with(|| {
                             let kids = kids.iter().enumerate();
                             kids.filter(|(_, k)| k.tag == tag).map(|x| x.0).collect()
                         });
@@ -1444,8 +1496,11 @@ impl Carried {
             let TableId::Archive(i) = key.table else {
                 continue;
             };
-            if ARCHIVE[i].section == Section::MetaDat {
-                if let Some(new) = replaced(meta, ARCHIVE[i].path, &kept.value) {
+            let Some(row) = ARCHIVE.get(i) else {
+                continue;
+            };
+            if row.section == Section::MetaDat {
+                if let Some(new) = replaced(meta, row.path, &kept.value) {
                     *meta = new;
                     placed.insert(*key);
                 }
@@ -1491,9 +1546,9 @@ impl Carried {
         placed: &mut Placed,
     ) {
         placed.extend(self.constants.keys().filter(|key| {
-            matches!(key.table, TableId::Xml(i) if XML[i].document == document
-                && written(XML[i].element, key.ordinal as usize))
-                && key.owner == owner
+            matches!(key.table, TableId::Xml(i) if XML.get(i).is_some_and(|r| {
+                r.document == document && written(r.element, key.ordinal as usize)
+            })) && key.owner == owner
         }));
     }
 

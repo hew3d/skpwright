@@ -1,6 +1,17 @@
 //! The value types of the public model: plain data in inches and handles,
 //! where the raw structs hold meters and list positions.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::raw_types::Arc;
 use crate::twin::Length;
 use crate::FontId;
@@ -83,6 +94,8 @@ impl Transform {
     /// The transform that applies this one first and `outer` second, with
     /// the weight 1: the place in a model of something placed by `self`
     /// inside what `outer` places.
+    // bound: every index is below 4, the size of the matrices.
+    #[allow(clippy::indexing_slicing)]
     pub fn then(&self, outer: &Transform) -> Transform {
         let (a, b) = (outer.to_matrix(), self.to_matrix());
         Transform::from_matrix(std::array::from_fn(|r| {
@@ -91,6 +104,8 @@ impl Transform {
     }
 
     /// Where the transform puts `point`, inches.
+    // bound: `r` is below 3, so every index is below the 13 values.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     pub fn apply(&self, point: [f64; 3]) -> [f64; 3] {
         let t = &self.0;
         std::array::from_fn(|r| {

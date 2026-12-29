@@ -10,6 +10,17 @@
 //! `corpus/2023/test_axes.skp`; 6 and 11 are seen only outside the
 //! corpus).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -28,10 +39,10 @@ const TYPES: &str = "http://sketchup.google.com/schemas/1.0/types";
 /// The prefix of a block whose name starts `name` (the text after `<`):
 /// `P:AttributeDictionaries`, followed by a delimiter.
 fn block_prefix(name: &str) -> Option<&str> {
-    let len = name
-        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')))
-        .unwrap_or(name.len());
-    let prefix = name[..len].strip_suffix(":AttributeDictionaries")?;
+    let name = name
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')))
+        .next()?;
+    let prefix = name.strip_suffix(":AttributeDictionaries")?;
     (!prefix.is_empty() && !prefix.contains(':')).then_some(prefix)
 }
 
@@ -45,12 +56,15 @@ fn declaration(prefix: &str) -> String {
 fn declared_prefixes(xml: &str) -> HashSet<&str> {
     let mut declared = HashSet::new();
     for (at, _) in xml.match_indices(&format!("=\"{TYPES}\"")) {
-        let before = &xml[..at];
-        let start = before
-            .trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-            .len();
-        let prefix = &before[start..];
-        if !prefix.is_empty() && before[..start].ends_with("xmlns:") {
+        let Some(before) = xml.get(..at) else {
+            continue;
+        };
+        let head =
+            before.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        let Some(prefix) = before.get(head.len()..) else {
+            continue;
+        };
+        if !prefix.is_empty() && head.ends_with("xmlns:") {
             declared.insert(prefix);
         }
     }
@@ -64,7 +78,7 @@ fn open(xml: &str) -> Option<(usize, &str)> {
     let declared = declared_prefixes(xml);
     let mut first = None;
     for (at, _) in xml.match_indices('<') {
-        let Some(prefix) = block_prefix(&xml[at + 1..]) else {
+        let Some(prefix) = xml.get(at.saturating_add(1)..).and_then(block_prefix) else {
             continue;
         };
         if declared.contains(prefix) {
@@ -122,20 +136,23 @@ fn element<'a>(s: &'a str, budget: &Budget) -> Option<(Element<'a>, usize)> {
     let mut deeper = 0usize;
     loop {
         budget.charge(1).ok()?;
-        let rest = &s[at..];
+        let rest = s.get(at..)?;
         if let Some(c) = rest.strip_prefix("<![CDATA[") {
-            let end = c.find("]]>")?;
+            let (data, _) = c.split_once("]]>")?;
             let e = open.last_mut()?;
             if deeper == 0 {
-                e.cdata.get_or_insert_default().push_str(&c[..end]);
+                e.cdata.get_or_insert_default().push_str(data);
             }
-            at += "<![CDATA[".len() + end + 3;
+            at = at
+                .saturating_add("<![CDATA[".len())
+                .saturating_add(data.len())
+                .saturating_add("]]>".len());
         } else if rest.starts_with("<!--") {
-            at += rest.find("-->")? + 3;
+            at = at.saturating_add(rest.find("-->")?).saturating_add(3);
         } else if rest.starts_with("</") {
-            at += rest.find('>')? + 1;
+            at = at.saturating_add(rest.find('>')?).saturating_add(1);
             if deeper > 0 {
-                deeper -= 1;
+                deeper = deeper.saturating_sub(1);
                 continue;
             }
             let done = open.pop()?;
@@ -148,19 +165,21 @@ fn element<'a>(s: &'a str, budget: &Budget) -> Option<(Element<'a>, usize)> {
             // The element, what is made of it, and a report of it.
             budget.reserve_of::<[Element<'_>; 2]>(1).ok()?;
             budget.reserve(SKIPPED).ok()?;
-            let name = rest[1..end]
+            let name = rest
+                .get(1..end)?
                 .split(|c: char| c.is_whitespace() || c == '/')
                 .next()?;
             let e = Element {
                 name,
-                tag: &rest[..=end],
+                tag: rest.get(..=end)?,
                 ..Element::default()
             };
-            at += end + 1;
+            at = at.saturating_add(end).saturating_add(1);
+            let closed = rest.get(..end)?.ends_with('/');
             if deeper > 0 || open.len() >= DEPTH {
                 open.last_mut()?.truncated = true;
-                deeper += usize::from(!rest[..end].ends_with('/'));
-            } else if rest[..end].ends_with('/') {
+                deeper = deeper.saturating_add(usize::from(!closed));
+            } else if closed {
                 match open.last_mut() {
                     Some(parent) => parent.children.push(e),
                     None => return Some((e, at)),
@@ -169,12 +188,12 @@ fn element<'a>(s: &'a str, budget: &Budget) -> Option<(Element<'a>, usize)> {
                 open.push(e);
             }
         } else {
-            let end = rest.find('<')?;
+            let (text, _) = rest.split_once('<')?;
             let e = open.last_mut()?;
             if deeper == 0 {
-                e.text.push_str(&rest[..end]);
+                e.text.push_str(text);
             }
-            at += end;
+            at = at.saturating_add(text.len());
         }
     }
 }
@@ -244,10 +263,16 @@ pub(crate) fn split<'a>(
     // The text of the elements, that of the values made of them, the names
     // of what is not read, and the document without the block.
     let copies = budget.copy(xml.len().saturating_mul(4));
-    if copies.is_err() || charge_attributes(&xml[start..], budget).is_err() {
+    let (Some(head), Some(from)) = (xml.get(..start), xml.get(start..)) else {
+        return (Cow::Borrowed(xml), Err(()));
+    };
+    if copies.is_err() || charge_attributes(from, budget).is_err() {
         return (Cow::Borrowed(xml), Err(()));
     }
-    let Some((root, len)) = element(&xml[start..], budget) else {
+    let Some((root, len)) = element(from, budget) else {
+        return (Cow::Borrowed(xml), Err(()));
+    };
+    let (Some(text), Some(tail)) = (from.get(..len), from.get(len..)) else {
         return (Cow::Borrowed(xml), Err(()));
     };
     let names = Names {
@@ -264,11 +289,11 @@ pub(crate) fn split<'a>(
             found.ignored.push(d.name.to_string());
         }
     }
-    let rest = [&xml[..start], &xml[start + len..]].concat();
+    let rest = [head, tail].concat();
     (
         Cow::Owned(rest),
         Ok(Some(Block {
-            text: &xml[start..start + len],
+            text,
             dictionaries,
             unread: found.unread,
             ignored: found.ignored,
@@ -307,9 +332,10 @@ fn dictionary(d: &Element<'_>, level: usize, names: &Names, found: &mut Found) -
                 if c.name != names.dictionary {
                     found.ignored.push(c.name.to_string());
                 } else if level >= MAX_NESTING {
-                    found.cut = Some(level + 1);
+                    found.cut = Some(level.saturating_add(1));
                 } else {
-                    out.children.push(dictionary(c, level + 1, names, found));
+                    out.children
+                        .push(dictionary(c, level.saturating_add(1), names, found));
                 }
             }
         } else {
@@ -327,7 +353,7 @@ fn cdata(s: &str, dropped: &mut usize) -> String {
         .chars()
         .filter(|&c| {
             let keep = xml_char(c);
-            *dropped += usize::from(!keep);
+            *dropped = dropped.saturating_add(usize::from(!keep));
             keep
         })
         .collect();
@@ -349,23 +375,23 @@ fn encode(
         Value::Double(f) => plain(6, g17(*f)),
         Value::Bool(b) => plain(7, (*b as u8).to_string()),
         Value::Text(s) => {
-            let (deeper, text) = (indent + 2, cdata(s, dropped));
+            let (deeper, text) = (indent.saturating_add(2), cdata(s, dropped));
             plain(10, format!("\n{:deeper$}{text}\n{:indent$}", "", ""))
         }
         Value::Array(items) => {
             let mut body = String::new();
-            let mut count = 0;
+            let mut count = 0usize;
             for i in items {
-                match encode(i, indent + 2, lost, dropped) {
+                let inner = indent.saturating_add(2);
+                match encode(i, inner, lost, dropped) {
                     Some((code, more, content)) => {
-                        count += 1;
+                        count = count.saturating_add(1);
                         body.push_str(&format!(
-                            "\n{:1$}<value type=\"{code}\"{more}>{content}</value>",
-                            "",
-                            indent + 2
+                            "\n{:inner$}<value type=\"{code}\"{more}>{content}</value>",
+                            ""
                         ));
                     }
-                    None => *lost += 1,
+                    None => *lost = lost.saturating_add(1),
                 }
             }
             body.push_str(&format!("\n{:1$}", "", indent));
@@ -406,8 +432,9 @@ fn list(dictionaries: &[Dictionary], indent: usize, out: &mut LeftOut) -> String
         dictionaries.len()
     );
     for d in dictionaries {
-        let element = element_of(d, indent + 2, out);
-        xml.push_str(&format!("\n{:1$}{element}", "", indent + 2));
+        let inner = indent.saturating_add(2);
+        let element = element_of(d, inner, out);
+        xml.push_str(&format!("\n{:inner$}{element}", ""));
     }
     xml.push_str(&format!(
         "\n{:indent$}</{PREFIX}:AttributeDictionaries>",
@@ -419,28 +446,30 @@ fn list(dictionaries: &[Dictionary], indent: usize, out: &mut LeftOut) -> String
 /// The `AttributeDictionary` element of `d`: its children before its own
 /// entries, which alone its `count` counts.
 fn element_of(d: &Dictionary, indent: usize, out: &mut LeftOut) -> String {
-    let inner = indent + 2;
+    let inner = indent.saturating_add(2);
     let mut body = String::new();
     if !d.children.is_empty() {
         let children = list(&d.children, inner, out);
         body.push_str(&format!("\n{:inner$}{children}", ""));
     }
-    let mut count = 0;
+    let mut count = 0usize;
     for (key, v) in &d.entries {
-        *out.dropped += key.chars().filter(|&c| !xml_char(c)).count();
+        let dropped = key.chars().filter(|&c| !xml_char(c)).count();
+        *out.dropped = out.dropped.saturating_add(dropped);
         match encode(v, inner, out.lost, out.dropped) {
             Some((code, more, content)) => {
-                count += 1;
+                count = count.saturating_add(1);
                 body.push_str(&format!(
                     "\n{:inner$}<{PREFIX}:Attribute key=\"{}\" type=\"{code}\"{more}>{content}</{PREFIX}:Attribute>",
                     "",
                     esc_attr_uncounted(key)
                 ));
             }
-            None => *out.lost += 1,
+            None => *out.lost = out.lost.saturating_add(1),
         }
     }
-    *out.dropped += d.name.chars().filter(|&c| !xml_char(c)).count();
+    let dropped = d.name.chars().filter(|&c| !xml_char(c)).count();
+    *out.dropped = out.dropped.saturating_add(dropped);
     format!(
         "<{PREFIX}:AttributeDictionary name=\"{}\" count=\"{count}\">{body}\n{:indent$}</{PREFIX}:AttributeDictionary>",
         esc_attr_uncounted(&d.name),
@@ -452,9 +481,9 @@ fn element_of(d: &Dictionary, indent: usize, out: &mut LeftOut) -> String {
 /// 0: the block holds no flag, so a write leaves each one's flag out.
 pub(crate) fn flagged<'a>(dictionaries: impl Iterator<Item = &'a Dictionary>) -> usize {
     let mut open: Vec<&Dictionary> = dictionaries.collect();
-    let mut count = 0;
+    let mut count = 0usize;
     while let Some(d) = open.pop() {
-        count += usize::from(d.flag != 0);
+        count = count.saturating_add(usize::from(d.flag != 0));
         open.extend(&d.children);
     }
     count
@@ -471,7 +500,7 @@ pub(crate) fn insert(mut xml: String, block: &str) -> String {
         .unwrap_or(PREFIX);
     let tag = xml
         .find("<mat:material ")
-        .and_then(|at| Some(at + tag_end(&xml[at..])?));
+        .and_then(|at| Some(at.saturating_add(tag_end(xml.get(at..)?)?)));
     if let (Some(tag), Some(close)) = (tag, xml.rfind(CLOSE)) {
         xml.insert_str(close, &format!("    {block}\n"));
         xml.insert_str(tag, &declaration(prefix));
@@ -497,5 +526,20 @@ mod tests {
         let small = crate::ReadOptions::new().work(work).budget();
         assert!(split(&xml, &small).1.is_err());
         assert!(small.check().is_err());
+    }
+
+    /// The types namespace repeated with nothing before it: every match
+    /// has a long head and an empty prefix. Each match must cost its own
+    /// length, not the length of everything before it.
+    #[test]
+    fn declared_prefixes_of_many_matches_is_linear() {
+        let unit = format!("=\"{TYPES}\"");
+        let xml = unit.repeat(4 * 1024 * 1024 / unit.len());
+        let start = std::time::Instant::now();
+        let declared = declared_prefixes(&xml);
+        let took = start.elapsed();
+        println!("took {took:?} over {} bytes", xml.len());
+        assert!(declared.is_empty());
+        assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
     }
 }

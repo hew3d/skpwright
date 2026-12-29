@@ -32,6 +32,10 @@ step "clippy (mutation)" cargo clippy --workspace --all-targets --features skpwr
 # own below, where only the stable tier is built.
 step "test" cargo test --workspace --release --exclude skpwright-api-tests
 step "test (mutation)" cargo test --release -p skpwright --features mutation --test mutation --test mutation_builds
+# The release rules are tested only in a release build, where their module is
+# compiled. The workspace test above runs the other 62 of them; this step adds
+# every_rule_is_asked, which needs the mutation feature.
+step "test (mutation, release rules)" cargo test --release -p skpwright --features mutation --lib release::tests::archive_releases
 
 # Single-package runs: only these leave `unstable` off, so only they prove the
 # stable tier.
@@ -59,6 +63,7 @@ if [ "$(uname)" = "Linux" ]; then
     step "python venv" python3 -m venv .venv
   fi
   step "pip install" .venv/bin/python -m pip install --quiet -r tools/requirements.txt
+  step "panic sites" python3 tools/panic_sites.py
   step "verify" ./scripts/verify.sh
 else
   echo

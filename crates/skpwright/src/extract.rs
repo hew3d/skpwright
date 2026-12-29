@@ -7,28 +7,42 @@
 //! Port of the `skpparse.*` scanners, `skpwalk.component_*`, and
 //! `extract_images.extract_images`.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::budget::Budget;
 use crate::{AttrValue, Attribute, Definition, Guide, Image, Instance, Layer, Material, INCH};
 
 // ---- shared low-level helpers ----
 
+/// The `n` bytes of `d` at `off`, or `None` when fewer than `n` remain.
+fn span(d: &[u8], off: usize, n: usize) -> Option<&[u8]> {
+    d.get(off..)?.get(..n)
+}
+
 pub(crate) fn u16le(d: &[u8], off: usize) -> Option<u16> {
-    d.get(off..off + 2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    le_bytes::<2>(d, off).map(u16::from_le_bytes)
 }
 pub(crate) fn u32le(d: &[u8], off: usize) -> Option<u32> {
-    d.get(off..off + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    le_bytes::<4>(d, off).map(u32::from_le_bytes)
 }
 fn i32le(d: &[u8], off: usize) -> Option<i32> {
     u32le(d, off).map(|v| v as i32)
 }
 pub(crate) fn f64le(d: &[u8], off: usize) -> Option<f64> {
-    d.get(off..off + 8).map(|b| {
-        let mut a = [0u8; 8];
-        a.copy_from_slice(b);
-        f64::from_le_bytes(a)
-    })
+    le_bytes::<8>(d, off).map(f64::from_le_bytes)
+}
+/// The `N` bytes of `d` at `off`, or `None` when fewer than `N` remain.
+pub(crate) fn le_bytes<const N: usize>(d: &[u8], off: usize) -> Option<[u8; N]> {
+    d.get(off..)?.first_chunk::<N>().copied()
 }
 
 fn round_to(x: f64, ndigits: i32) -> f64 {
@@ -50,7 +64,7 @@ fn use_opacity(v: f64, flag: u8) -> f64 {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
+    let mut s = String::with_capacity(bytes.len().saturating_mul(2));
     for b in bytes {
         s.push_str(&format!("{b:02x}"));
     }
@@ -73,9 +87,9 @@ fn decode_strict(bytes: &[u8]) -> Option<String> {
 /// lie over each other in a damaged file, so the length of the file does
 /// not bound what a scan decodes.
 fn text_at(d: &[u8], at: usize, n: usize, budget: &Budget) -> Option<String> {
-    let raw = d.get(at..at.checked_add(n.checked_mul(2)?)?)?;
+    let raw = span(d, at, n.checked_mul(2)?)?;
     budget.charge(n).ok()?;
-    budget.reserve(3 * n).ok()?;
+    budget.reserve(n.checked_mul(3)?).ok()?;
     decode_strict(raw)
 }
 
@@ -96,18 +110,19 @@ fn str_markers<'a>(
     d: &'a [u8],
     budget: &'a Budget,
 ) -> impl Iterator<Item = (usize, usize, usize)> + 'a {
-    let mut p = 0;
+    let mut p = 0usize;
     let _ = budget.charge(d.len());
     std::iter::from_fn(move || {
         if budget.spent().is_some() {
             return None;
         }
-        while p + 4 <= d.len() {
-            if d[p] == 0xFF && d[p + 1] == 0xFE && d[p + 2] == 0xFF {
-                p += 4;
-                return Some((p - 4, d[p - 1] as usize, p));
+        while let Some(&[a, b, c, len]) = d.get(p..).and_then(|t| t.first_chunk::<4>()) {
+            let start = p;
+            p = start.checked_add(1)?;
+            if a == 0xFF && b == 0xFE && c == 0xFF {
+                p = start.checked_add(4)?;
+                return Some((start, usize::from(len), p));
             }
-            p += 1;
         }
         None
     })
@@ -119,6 +134,9 @@ fn str_markers<'a>(
 /// as `(material index, referenced CDib global map slot)` — the caller
 /// resolves those slots to owning materials once the §4s anchor is known
 /// (the byte scan alone cannot place slots globally).
+///
+/// Offsets past the end of the file are only ever used for lookups, which
+/// then find nothing, so they saturate.
 pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize, u16)>) {
     let n = d.len();
     let mut out = Vec::new();
@@ -127,15 +145,17 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
         if len == 0 {
             continue;
         }
-        let name = match text_at(d, end, len, budget) {
-            Some(s) => s,
-            None => continue,
+        let Some(name) = text_at(d, end, len, budget) else {
+            continue;
         };
         if !is_printable(&name) {
             continue;
         }
-        let e = end + len * 2;
-        if d.get(e..e + 2) == Some(b"\x00\x00") && d.get(e + 6..e + 10) == Some(b"\xff\xfe\xff\x00")
+        let Some(e) = len.checked_mul(2).and_then(|x| end.checked_add(x)) else {
+            continue;
+        };
+        if span(d, e, 2) == Some(b"\x00\x00")
+            && span(d, e.saturating_add(6), 4) == Some(b"\xff\xfe\xff\x00")
         {
             // solid: name + 00 00 + RGBA + empty texpath + 8B +
             // transparency:f64 + USE-TRANSPARENCY flag byte. The stored
@@ -143,13 +163,12 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
             // carry stale 0.0/0.5 values with the flag off and render
             // fully opaque (byte-proven against .dae ground truth across
             // the corpus and two production models).
-            let opacity = match (f64le(d, e + 18), d.get(e + 26)) {
+            let opacity = match (f64le(d, e.saturating_add(18)), d.get(e.saturating_add(26))) {
                 (Some(v), Some(&flag)) => use_opacity(v, flag),
                 _ => continue,
             };
-            let rgba = match d.get(e + 2..e + 6) {
-                Some(b) => [b[0], b[1], b[2], b[3]],
-                None => continue,
+            let Some(rgba) = le_bytes::<4>(d, e.saturating_add(2)) else {
+                continue;
             };
             if budget.reserve_of::<Material>(1).is_err() {
                 break;
@@ -158,9 +177,9 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
                 name,
                 rgba,
                 opacity,
-                colorize_type: u32le(d, e + 14).unwrap_or(0),
+                colorize_type: u32le(d, e.saturating_add(14)).unwrap_or(0),
             });
-        } else if d.get(e..e + 6) == Some(b"\x01\x00\x00\x00\x03\x80") {
+        } else if span(d, e, 6) == Some(b"\x01\x00\x00\x00\x03\x80") {
             // textured: name flag + CDib(0x8003) + image + applied size + filename.
             // The filename sits AFTER the inline image payload, whose length is
             // declared at e+10 (§4f / §4s CDib = subtype + len + payload) — so
@@ -168,9 +187,10 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
             // window lost every texture bigger than it: house.skp's birch.jpg
             // is 1.7 MB, Wallpaper_Dog_Bone.jpg 56 KB).
             let mut tex = None;
-            if let Some(ln) = u32le(d, e + 10) {
-                let je = e + 14 + ln as usize;
-                let win_end = (je + 512).min(n);
+            if let Some(je) = u32le(d, e.saturating_add(10))
+                .and_then(|ln| e.checked_add(14)?.checked_add(ln as usize))
+            {
+                let win_end = je.saturating_add(512).min(n);
                 if let Some(win) = d.get(je..win_end) {
                     for (_ws, wlen, wend) in str_markers(win, budget) {
                         if let Some(s) = text_at(win, wend, wlen, budget) {
@@ -190,12 +210,12 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
             // observed, TBD) BEFORE the applied-size f64 pair; a subtype-4
             // (PNG) payload is followed by w/h directly. The unconditional
             // +4 here used to report PNG applied sizes as 0×0.
-            let asize = u32le(d, e + 10).and_then(|ln| {
-                let mut je = e + 14 + ln as usize;
-                if u32le(d, e + 6) == Some(1) {
-                    je += 4;
+            let asize = u32le(d, e.saturating_add(10)).and_then(|ln| {
+                let mut je = e.checked_add(14)?.checked_add(ln as usize)?;
+                if u32le(d, e.saturating_add(6)) == Some(1) {
+                    je = je.checked_add(4)?;
                 }
-                match (f64le(d, je), f64le(d, je + 8)) {
+                match (f64le(d, je), f64le(d, je.checked_add(8)?)) {
                     (Some(w), Some(h)) => Some((w, h)),
                     _ => None,
                 }
@@ -203,8 +223,9 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
             // Phase 3.5: the inline CDib payload starts at e+14 with the
             // declared length at e+10 — the exact bytes the standalone
             // image carver finds at the same offset.
-            let image_bytes = u32le(d, e + 10).and_then(|ln| {
-                let payload = d.get(e + 14..e + 14 + ln as usize)?;
+            let image_bytes = u32le(d, e.saturating_add(10)).and_then(|ln| {
+                let start = e.checked_add(14)?;
+                let payload = span(d, start, ln as usize)?;
                 if !(payload.starts_with(b"\x89PNG") || payload.starts_with(b"\xff\xd8\xff")) {
                     return None;
                 }
@@ -213,21 +234,21 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
             });
             // End of the filename record: the rich tail (§8.1) — average
             // colors and opacity — sits at fixed offsets from here.
-            let ce = u32le(d, e + 10).and_then(|ln| {
-                let mut je = e + 14 + ln as usize;
-                if u32le(d, e + 6) == Some(1) {
-                    je += 4;
+            let ce = u32le(d, e.saturating_add(10)).and_then(|ln| {
+                let mut je = e.checked_add(14)?.checked_add(ln as usize)?;
+                if u32le(d, e.saturating_add(6)) == Some(1) {
+                    je = je.checked_add(4)?;
                 }
-                let fe = je + 16; // past the applied-size f64 pair
+                let fe = je.checked_add(16)?; // past the applied-size f64 pair
                 mfc_str_end_at(d, fe)
             });
             // §4v: the average RGBA sits right after the filename record —
             // the colour .dae exports use as the material's diffuse.
-            let avg_rgba = ce.and_then(|ce| d.get(ce..ce + 4).map(|b| [b[0], b[1], b[2], b[3]]));
+            let avg_rgba = ce.and_then(|ce| le_bytes::<4>(d, ce));
             // §8.2: the u32 after a JPEG payload is its quality setting.
-            let jpeg_quality = u32le(d, e + 10).and_then(|ln| {
-                (u32le(d, e + 6) == Some(1))
-                    .then(|| u32le(d, e + 14 + ln as usize))
+            let jpeg_quality = u32le(d, e.saturating_add(10)).and_then(|ln| {
+                (u32le(d, e.saturating_add(6)) == Some(1))
+                    .then(|| u32le(d, e.checked_add(14)?.checked_add(ln as usize)?))
                     .flatten()
                     .filter(|q| *q <= 100)
             });
@@ -244,24 +265,31 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
                 avg_rgba,
                 colorized,
                 texture_avg_rgba,
-                colorize_type: ce.and_then(|ce| u32le(d, ce + 17)).unwrap_or(0),
+                colorize_type: ce
+                    .and_then(|ce| u32le(d, ce.saturating_add(17)))
+                    .unwrap_or(0),
                 opacity: ce.map_or(1.0, |ce| textured_opacity(d, ce)),
             });
-        } else if d.get(e..e + 4) == Some(b"\x01\x00\x00\x00")
-            && d.get(e + 5).is_some_and(|&b| b & 0x80 == 0)
+        } else if span(d, e, 4) == Some(b"\x01\x00\x00\x00")
+            && d.get(e.saturating_add(5)).is_some_and(|&b| b & 0x80 == 0)
         {
             // textured, SHARED image (§4s addendum): the texture pointer is an
             // MFC back-ref u16 to an earlier material's CDib object instead of
             // an inline `03 80` — house.skp's "[Wood Floor Light]1" duplicate
             // refs slot 23, the original's dib. Layout: flag u32(1) + ref u16 +
             // f64 width + f64 height + filename + avg RGBA.
-            let asize = match (f64le(d, e + 6), f64le(d, e + 14)) {
+            let asize = match (
+                f64le(d, e.saturating_add(6)),
+                f64le(d, e.saturating_add(14)),
+            ) {
                 (Some(w), Some(h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => {
                     Some((w, h))
                 }
                 _ => continue,
             };
-            let fe = e + 22;
+            let Some(fe) = e.checked_add(22) else {
+                continue;
+            };
             let tex = mfc_str_at(d, fe, budget).filter(|s| {
                 let low = s.to_lowercase();
                 [".jpg", ".jpeg", ".png", ".tif", ".bmp"]
@@ -272,10 +300,10 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
                 continue; // not the back-ref texture shape after all
             }
             let ce = mfc_str_end_at(d, fe);
-            let avg_rgba = ce.and_then(|ce| d.get(ce..ce + 4).map(|b| [b[0], b[1], b[2], b[3]]));
+            let avg_rgba = ce.and_then(|ce| le_bytes::<4>(d, ce));
             // The back-ref word is the owning material's CDib global map
             // slot; the caller copies that material's bytes here.
-            if let Some(r) = u16le(d, e + 4) {
+            if let Some(r) = u16le(d, e.saturating_add(4)) {
                 if budget.reserve_of::<(usize, u16)>(1).is_err() {
                     break;
                 }
@@ -293,7 +321,9 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
                 avg_rgba,
                 colorized: ce.is_some_and(|ce| textured_kind(d, ce).0),
                 texture_avg_rgba: ce.and_then(|ce| textured_kind(d, ce).1),
-                colorize_type: ce.and_then(|ce| u32le(d, ce + 17)).unwrap_or(0),
+                colorize_type: ce
+                    .and_then(|ce| u32le(d, ce.saturating_add(17)))
+                    .unwrap_or(0),
                 opacity: ce.map_or(1.0, |ce| textured_opacity(d, ce)),
             });
         }
@@ -306,11 +336,11 @@ pub(crate) fn materials(d: &[u8], budget: &Budget) -> (Vec<Material>, Vec<(usize
 /// record: the material's color, a byte, the image's average color,
 /// the empty string, then the type.
 fn textured_kind(d: &[u8], ce: usize) -> (bool, Option<[u8; 4]>) {
-    if d.get(ce + 9..ce + 13) != Some(b"\xff\xfe\xff\x00") {
+    if span(d, ce.saturating_add(9), 4) != Some(b"\xff\xfe\xff\x00") {
         return (false, None);
     }
-    let average = d.get(ce + 5..ce + 9).map(|b| [b[0], b[1], b[2], b[3]]);
-    (u32le(d, ce + 13) == Some(2), average)
+    let average = le_bytes::<4>(d, ce.saturating_add(5));
+    (u32le(d, ce.saturating_add(13)) == Some(2), average)
 }
 
 /// Opacity from a textured record's rich tail (§8.1), `ce` = the end of
@@ -325,10 +355,13 @@ fn textured_kind(d: &[u8], ce: usize) -> (bool, Option<[u8; 4]>) {
 fn textured_opacity(d: &[u8], ce: usize) -> f64 {
     // the empty-string record anchors the fixed offsets; any other tail
     // shape is undecoded — read opaque rather than misaligned bytes.
-    if d.get(ce + 9..ce + 13) != Some(b"\xff\xfe\xff\x00") {
+    if span(d, ce.saturating_add(9), 4) != Some(b"\xff\xfe\xff\x00") {
         return 1.0;
     }
-    match (f64le(d, ce + 21), d.get(ce + 29)) {
+    match (
+        f64le(d, ce.saturating_add(21)),
+        d.get(ce.saturating_add(29)),
+    ) {
         (Some(v), Some(&flag)) => use_opacity(v, flag),
         _ => 1.0,
     }
@@ -344,7 +377,7 @@ pub(crate) fn mfc_str_at(d: &[u8], off: usize, budget: &Budget) -> Option<String
 /// its last character byte, where the record's tail data starts.
 pub(crate) fn mfc_str_end_at(d: &[u8], off: usize) -> Option<usize> {
     let (len, chars_at) = crate::carchive::mfc_strlen(d, off)?;
-    Some(chars_at + len * 2)
+    chars_at.checked_add(len.checked_mul(2)?)
 }
 
 // ---- scenes ----
@@ -358,19 +391,27 @@ pub(crate) fn camera_at(d: &[u8], at: usize) -> bool {
     };
     let body = if tag == 0xFFFF {
         // schema u16, name length u16, name
-        if d.get(at + 4..at + 13) != Some(b"\x07\x00CCamera") {
+        if span(d, at.saturating_add(4), 9) != Some(b"\x07\x00CCamera") {
             return false;
         }
-        at + 13
+        let Some(body) = at.checked_add(13) else {
+            return false;
+        };
+        body
     } else if tag & 0x8000 != 0 {
-        at + 2
+        let Some(body) = at.checked_add(2) else {
+            return false;
+        };
+        body
     } else {
         return false;
     };
-    let up: Option<Vec<f64>> = (6..9).map(|i| f64le(d, body + i * 8)).collect();
-    match up {
-        Some(v) if v.iter().all(|x| x.is_finite()) => {
-            ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() < 1e-6
+    let up: Option<Vec<f64>> = (6usize..9)
+        .map(|i| f64le(d, body.saturating_add(i.saturating_mul(8))))
+        .collect();
+    match up.as_deref() {
+        Some(&[a, b, c]) if [a, b, c].iter().all(|x| x.is_finite()) => {
+            ((a * a + b * b + c * c).sqrt() - 1.0).abs() < 1e-6
         }
         _ => false,
     }
@@ -380,14 +421,20 @@ pub(crate) fn camera_at(d: &[u8], at: usize) -> bool {
 /// the `CViewPage` new-class record or a class reference (plain or
 /// escalated).
 pub(crate) fn viewpage_tag_before(d: &[u8], pre: usize) -> bool {
-    if pre >= 15 && d.get(pre - 15..pre) == Some(b"\xff\xff\x0c\x00\x09\x00CViewPage") {
-        return true;
+    if let Some(s) = pre.checked_sub(15) {
+        if span(d, s, 15) == Some(b"\xff\xff\x0c\x00\x09\x00CViewPage") {
+            return true;
+        }
     }
     // `7F FF` + u32 class reference (§11): the u32's high bit marks a class
-    if pre >= 6 && u16le(d, pre - 6) == Some(0x7FFF) {
-        return u32le(d, pre - 4).is_some_and(|t| t & 0x8000_0000 != 0);
+    if let Some(s) = pre.checked_sub(6) {
+        if u16le(d, s) == Some(0x7FFF) {
+            return u32le(d, s.saturating_add(2)).is_some_and(|t| t & 0x8000_0000 != 0);
+        }
     }
-    pre >= 2 && u16le(d, pre - 2).is_some_and(|t| t & 0x8000 != 0 && t != 0xFFFF)
+    pre.checked_sub(2)
+        .and_then(|s| u16le(d, s))
+        .is_some_and(|t| t & 0x8000 != 0 && t != 0xFFFF)
 }
 
 // ---- layers ----
@@ -399,25 +446,29 @@ pub(crate) fn layers(d: &[u8], budget: &Budget) -> Vec<Layer> {
         if len == 0 {
             continue;
         }
-        let s = match text_at(d, end, len, budget) {
-            Some(s) => s,
-            None => continue,
+        let Some(s) = text_at(d, end, len, budget) else {
+            continue;
         };
         if let Some(display) = s.strip_prefix("Layer_") {
             if !seen.contains(display) && start >= 4 {
                 // The name once more in `seen` and once in the layer.
-                let row = 2 * display.len() + size_of::<(String, Layer)>();
+                let row = display
+                    .len()
+                    .saturating_mul(2)
+                    .saturating_add(size_of::<(String, Layer)>());
                 if budget.reserve(row).is_err() {
                     break;
                 }
-                let e = end + len * 2;
+                let Some(e) = len.checked_mul(2).and_then(|x| end.checked_add(x)) else {
+                    continue;
+                };
                 seen.insert(display.to_string());
                 // the u32 just before 'Layer_<name>' is the hidden flag (1=hidden).
-                let hidden = u32le(d, start - 4).unwrap_or(0);
-                let rgba = match d.get(e + 2..e + 6) {
-                    Some(b) => [b[0], b[1], b[2], b[3]],
-                    None => [0, 0, 0, 0],
-                };
+                let hidden = start
+                    .checked_sub(4)
+                    .and_then(|at| u32le(d, at))
+                    .unwrap_or(0);
+                let rgba = le_bytes::<4>(d, e.saturating_add(2)).unwrap_or([0, 0, 0, 0]);
                 out.push(Layer {
                     name: display.to_string(),
                     visible: hidden == 0,
@@ -437,17 +488,21 @@ pub(crate) fn guides(d: &[u8], budget: &Budget) -> Vec<Guide> {
     if budget.charge(d.len()).is_err() {
         return out;
     }
-    let mut i = 0;
-    while i + needle.len() <= d.len() {
-        if &d[i..i + needle.len()] == needle {
-            let p = i + needle.len() + 5 + 10; // skip preamble + drawbase
+    let mut i = 0usize;
+    while let Some(win) = span(d, i, needle.len()) {
+        if win == needle {
+            // skip preamble + drawbase
+            let Some(p) = i.checked_add(needle.len()).and_then(|x| x.checked_add(15)) else {
+                break;
+            };
+            let at = |k: usize| p.saturating_add(k);
             if let (Some(px), Some(py), Some(pz), Some(dx), Some(dy), Some(dz)) = (
-                f64le(d, p),
-                f64le(d, p + 8),
-                f64le(d, p + 16),
-                f64le(d, p + 24),
-                f64le(d, p + 32),
-                f64le(d, p + 40),
+                f64le(d, at(0)),
+                f64le(d, at(8)),
+                f64le(d, at(16)),
+                f64le(d, at(24)),
+                f64le(d, at(32)),
+                f64le(d, at(40)),
             ) {
                 let pt = [px, py, pz];
                 let dr = [dx, dy, dz];
@@ -464,21 +519,21 @@ pub(crate) fn guides(d: &[u8], budget: &Budget) -> Vec<Guide> {
                         direction: dr,
                         pid: 0,
                         bounds: [
-                            f64le(d, p + 48).unwrap_or(-1e30),
-                            f64le(d, p + 56).unwrap_or(1e30),
+                            f64le(d, at(48)).unwrap_or(-1e30),
+                            f64le(d, at(56)).unwrap_or(1e30),
                         ],
                         // The drawing base before the point.
-                        layer: u16le(d, p - 2).unwrap_or(0),
-                        material: u16le(d, p - 10).filter(|m| *m != 0),
-                        hidden: d.get(p - 8).is_some_and(|b| *b != 0),
-                        casts_shadows: d.get(p - 7).is_none_or(|b| *b != 0),
-                        receives_shadows: d.get(p - 6).is_none_or(|b| *b != 0),
+                        layer: u16le(d, p.saturating_sub(2)).unwrap_or(0),
+                        material: u16le(d, p.saturating_sub(10)).filter(|m| *m != 0),
+                        hidden: d.get(p.saturating_sub(8)).is_some_and(|b| *b != 0),
+                        casts_shadows: d.get(p.saturating_sub(7)).is_none_or(|b| *b != 0),
+                        receives_shadows: d.get(p.saturating_sub(6)).is_none_or(|b| *b != 0),
                         stipple: 0xFFFF,
                     });
                 }
             }
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     out
 }
@@ -499,14 +554,17 @@ pub(crate) fn solid_material_sites(d: &[u8], budget: &Budget) -> Vec<(String, us
         if !is_printable(&name) {
             continue;
         }
-        let e = end + len * 2;
-        if d.get(e..e + 2) == Some(b"\x00\x00") && d.get(e + 6..e + 10) == Some(b"\xff\xfe\xff\x00")
+        let Some(e) = len.checked_mul(2).and_then(|x| end.checked_add(x)) else {
+            continue;
+        };
+        if span(d, e, 2) == Some(b"\x00\x00")
+            && span(d, e.saturating_add(6), 4) == Some(b"\xff\xfe\xff\x00")
         {
             // Once here and once in the caller's table.
             if budget.reserve_of::<(String, usize)>(2).is_err() {
                 break;
             }
-            out.push((name, e + 2));
+            out.push((name, e.saturating_add(2)));
         }
     }
     out
@@ -515,15 +573,13 @@ pub(crate) fn solid_material_sites(d: &[u8], budget: &Budget) -> Vec<(String, us
 // ---- attributes ----
 
 pub(crate) fn attributes(d: &[u8], budget: &Budget) -> Vec<Attribute> {
-    let n = d.len();
     let mut out = Vec::new();
     for (_start, len, end) in str_markers(d, budget) {
         if len == 0 {
             continue;
         }
-        let key = match text_at(d, end, len, budget) {
-            Some(s) => s,
-            None => continue,
+        let Some(key) = text_at(d, end, len, budget) else {
+            continue;
         };
         // skip C[A-Z]... class names (schema byte collides with a type tag)
         let is_class = {
@@ -533,14 +589,17 @@ pub(crate) fn attributes(d: &[u8], budget: &Budget) -> Vec<Attribute> {
         if !is_printable(&key) || is_class {
             continue;
         }
-        let e = end + len * 2;
-        let t = if e < n { d[e] } else { 0 };
+        let Some(e) = len.checked_mul(2).and_then(|x| end.checked_add(x)) else {
+            continue;
+        };
+        let t = d.get(e).copied().unwrap_or(0);
         if matches!(t, 4 | 6 | 7) && budget.reserve_of::<Attribute>(1).is_err() {
             break;
         }
+        let v = e.saturating_add(1);
         match t {
             0x04 => {
-                if let Some(v) = i32le(d, e + 1) {
+                if let Some(v) = i32le(d, v) {
                     if v.unsigned_abs() < 1_000_000 {
                         out.push(Attribute {
                             key,
@@ -550,7 +609,7 @@ pub(crate) fn attributes(d: &[u8], budget: &Budget) -> Vec<Attribute> {
                 }
             }
             0x06 => {
-                if let Some(v) = f64le(d, e + 1) {
+                if let Some(v) = f64le(d, v) {
                     if !v.is_nan() && v.abs() < 1e6 {
                         out.push(Attribute {
                             key,
@@ -560,7 +619,7 @@ pub(crate) fn attributes(d: &[u8], budget: &Budget) -> Vec<Attribute> {
                 }
             }
             0x07 => {
-                if let Some(b) = d.get(e + 1).copied() {
+                if let Some(b) = d.get(v).copied() {
                     if b == 0 || b == 1 {
                         out.push(Attribute {
                             key,
@@ -589,22 +648,29 @@ fn component_definitions(d: &[u8], budget: &Budget) -> Vec<RawDef> {
         if len == 0 {
             continue;
         }
-        let name = match text_at(d, end, len, budget) {
-            Some(s) => s,
-            None => continue,
+        let Some(name) = text_at(d, end, len, budget) else {
+            continue;
         };
-        let after = end + len * 2;
+        let Some(after) = len.checked_mul(2).and_then(|x| end.checked_add(x)) else {
+            continue;
+        };
         if is_printable(&name)
-            && d.get(after..after + 8) == Some(b"\xff\xfe\xff\x00\xff\xfe\xff\x00")
+            && span(d, after, 8) == Some(b"\xff\xfe\xff\x00\xff\xfe\xff\x00")
             && start >= 18
         {
             // The row and the 32 digits of its GUID.
-            if budget.reserve(size_of::<RawDef>() + 32).is_err() {
+            let Some(guid) = start.checked_sub(18).and_then(|s| span(d, s, 16)) else {
+                continue;
+            };
+            if budget
+                .reserve(size_of::<RawDef>().saturating_add(32))
+                .is_err()
+            {
                 break;
             }
             out.push(RawDef {
                 name,
-                guid: hex(&d[start - 18..start - 2]),
+                guid: hex(guid),
                 off: start,
             });
         }
@@ -626,17 +692,18 @@ fn component_instances(d: &[u8], budget: &Budget) -> Vec<RawInst> {
         return out;
     }
     let mut o = 16usize;
-    while o + 104 < n {
+    while o.saturating_add(104) < n {
         if o >= 14
-            && d.get(o + 96..o + 104) == Some(b"\x00\x00\x00\x00\x00\x00\xf0\x3f")
-            && d.get(o - 12..o - 2) == Some(b"\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00")
+            && span(d, o.saturating_add(96), 8) == Some(b"\x00\x00\x00\x00\x00\x00\xf0\x3f")
+            && span(d, o.saturating_sub(12), 10)
+                == Some(b"\x00\x00\x00\x01\x01\x00\x00\x00\x00\x00")
         {
-            let defref = u16le(d, o - 2).unwrap_or(0);
+            let defref = u16le(d, o.saturating_sub(2)).unwrap_or(0);
             if defref != 0 {
                 let mut v = [0f64; 13];
                 let mut ok = true;
                 for (k, slot) in v.iter_mut().enumerate() {
-                    match f64le(d, o + k * 8) {
+                    match f64le(d, o.saturating_add(k.saturating_mul(8))) {
                         Some(x) => *slot = x,
                         None => {
                             ok = false;
@@ -645,30 +712,31 @@ fn component_instances(d: &[u8], budget: &Budget) -> Vec<RawInst> {
                     }
                 }
                 let rows_unit = ok
-                    && [0usize, 3, 6].iter().all(|&i| {
-                        let m = (v[i] * v[i] + v[i + 1] * v[i + 1] + v[i + 2] * v[i + 2]).sqrt();
+                    && v.as_chunks::<3>().0.iter().take(3).all(|&[a, b, c]| {
+                        let m = (a * a + b * b + c * c).sqrt();
                         (m - 1.0).abs() < 1e-9
                     });
                 if rows_unit {
                     if budget.reserve_of::<RawInst>(1).is_err() {
                         break;
                     }
+                    let [.., tx, ty, tz, _] = v;
                     out.push(RawInst {
                         defref,
                         off: o,
                         translation_m: [
-                            round_to(v[9] / INCH, 5),
-                            round_to(v[10] / INCH, 5),
-                            round_to(v[11] / INCH, 5),
+                            round_to(tx / INCH, 5),
+                            round_to(ty / INCH, 5),
+                            round_to(tz / INCH, 5),
                         ],
                         transform: v,
                     });
-                    o += 104;
+                    o = o.saturating_add(104);
                     continue;
                 }
             }
         }
-        o += 1;
+        o = o.saturating_add(1);
     }
     out
 }
@@ -702,12 +770,20 @@ fn structural_link(
     let mut link = std::collections::HashMap::new();
     let mut claimed = vec![false; defs.len()];
     for (k, &(start, idx)) in declared.iter().enumerate() {
-        let upper = declared.get(k + 1).map_or(usize::MAX, |&(s, _)| s);
+        let upper = declared
+            .get(k.saturating_add(1))
+            .map_or(usize::MAX, |&(s, _)| s);
         let j = defs.partition_point(|x| x.off <= start);
         if defs.get(j).is_some_and(|x| x.off < upper) {
-            claimed[j] = true;
-            if link.insert(idx as u16, j).is_some() {
-                return None; // duplicate declared index — ambiguous
+            if let Some(c) = claimed.get_mut(j) {
+                *c = true;
+            }
+            // A def-ref is a u16: an index past it is no instance's target,
+            // so it links nothing rather than a wrapped one.
+            if let Ok(key) = u16::try_from(idx) {
+                if link.insert(key, j).is_some() {
+                    return None; // duplicate declared index — ambiguous
+                }
             }
         }
     }
@@ -743,13 +819,30 @@ pub(crate) fn component_tree(
     // The rows below, each with its share of the tables that link them.
     // A definition's name is copied for each instance that has it.
     const LINK: usize = 4 * size_of::<(usize, usize)>();
-    let texts: usize = defs.iter().map(|x| x.name.len() + x.guid.len()).sum();
+    let texts: usize = defs.iter().fold(0usize, |acc, x| {
+        acc.saturating_add(x.name.len().saturating_add(x.guid.len()))
+    });
     let paid = budget
-        .charge(runs.len() + defs.len() + insts.len())
+        .charge(
+            runs.len()
+                .saturating_add(defs.len())
+                .saturating_add(insts.len()),
+        )
         .and_then(|()| budget.copy(texts))
         .and_then(|()| budget.reserve(runs.len().saturating_mul(LINK)))
-        .and_then(|()| budget.reserve(defs.len().saturating_mul(LINK + size_of::<Definition>())))
-        .and_then(|()| budget.reserve(insts.len().saturating_mul(LINK + size_of::<Instance>())));
+        .and_then(|()| {
+            budget.reserve(
+                defs.len()
+                    .saturating_mul(LINK.saturating_add(size_of::<Definition>())),
+            )
+        })
+        .and_then(|()| {
+            budget.reserve(
+                insts
+                    .len()
+                    .saturating_mul(LINK.saturating_add(size_of::<Instance>())),
+            )
+        });
     if paid.is_err() {
         return Default::default();
     }
@@ -797,7 +890,7 @@ pub(crate) fn component_tree(
             pid: 0,
             slot: None,
             definition: link.get(&i.defref).and_then(|&k| {
-                let name = &defs[k].name;
+                let name = &defs.get(k)?.name;
                 budget.copy(name.len()).ok()?;
                 Some(name.clone())
             }),
@@ -835,36 +928,37 @@ pub(crate) fn images(d: &[u8], budget: &Budget) -> Vec<Image> {
     }
     let mut m = 0usize;
     while m < n {
-        let (matched, mlen) = if d[m..].starts_with(PNG_MAGIC) {
+        let tail = d.get(m..).unwrap_or(&[]);
+        let png = tail.starts_with(PNG_MAGIC);
+        let (matched, mlen) = if png {
             (true, PNG_MAGIC.len())
-        } else if d[m..].starts_with(JPG_MAGIC) {
+        } else if tail.starts_with(JPG_MAGIC) {
             (true, JPG_MAGIC.len())
         } else {
             (false, 1)
         };
         if matched {
-            if m >= 8 {
-                let fmt = u32le(d, m - 8).unwrap_or(0);
-                let length = u32le(d, m - 4).unwrap_or(0) as usize;
-                if (fmt == 1 || fmt == 4) && (8..=n - m).contains(&length) {
+            if let Some(before) = m.checked_sub(8) {
+                let fmt = u32le(d, before).unwrap_or(0);
+                let length = u32le(d, before.saturating_add(4)).unwrap_or(0) as usize;
+                if (fmt == 1 || fmt == 4) && (8..=n.saturating_sub(m)).contains(&length) {
                     // The row and the three letters of its kind.
-                    if budget.reserve(size_of::<Image>() + 3).is_err() {
+                    if budget
+                        .reserve(size_of::<Image>().saturating_add(3))
+                        .is_err()
+                    {
                         break;
                     }
-                    let kind = if d[m..].starts_with(PNG_MAGIC) {
-                        "png"
-                    } else {
-                        "jpg"
-                    };
+                    let kind = if png { "png" } else { "jpg" };
                     out.push(Image {
                         kind: kind.to_string(),
                         bytes: length,
                     });
                 }
             }
-            m += mlen;
+            m = m.saturating_add(mlen);
         } else {
-            m += 1;
+            m = m.saturating_add(1);
         }
     }
     out

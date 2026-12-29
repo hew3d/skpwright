@@ -5,6 +5,17 @@
 //! whatever the version strings say; the revision, not the version label,
 //! is what a writer must get right.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::archive_read::{records, Node};
 use crate::budget::Budget;
 
@@ -205,8 +216,9 @@ pub(crate) fn read_meta(meta: &[u8], budget: &Budget) -> (Meta, Vec<String>) {
             time: time.map_or(0, u32::from_le_bytes),
             build: e.get(0xCD).map_or(0, |r| {
                 let mut b = [0u8; 8];
-                let n = r.data.len().min(8);
-                b[..n].copy_from_slice(&r.data[..n]);
+                for (to, from) in b.iter_mut().zip(r.data.iter()) {
+                    *to = *from;
+                }
                 u64::from_le_bytes(b)
             }),
         });
@@ -219,7 +231,10 @@ pub(crate) fn read_meta(meta: &[u8], budget: &Budget) -> (Meta, Vec<String>) {
 /// byte before the archive) does not end in that layout.
 pub(crate) fn header_revision(header: &[u8]) -> Option<u8> {
     let tail = header.get(header.len().checked_sub(13)?..)?;
-    (tail[..7] == [0x56, 0x46, 0x46, 0x08, 0x00, 0x01, 0x00] && tail[8] == 0).then_some(tail[7])
+    match *tail {
+        [0x56, 0x46, 0x46, 0x08, 0x00, 0x01, 0x00, revision, 0, ..] => Some(revision),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

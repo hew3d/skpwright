@@ -35,6 +35,17 @@
 //! anchoring surprise makes the caller fall back to the old arithmetic —
 //! loudly, via a diagnostic, never silently.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::budget::Budget;
 
 /// One walked material record: its slot offset relative to material 0.
@@ -62,22 +73,23 @@ pub(crate) fn walk_archive(d: &[u8], base: usize, budget: &Budget) -> Option<Vec
     use crate::carchive::{CArchive, Child, Slot};
     use crate::entity::Entity;
     let decl = find(d, b"\x09\x00CMaterial", budget)?;
-    if decl < 8 || &d[decl - 4..decl - 2] != b"\xff\xff" {
+    let marker = decl.checked_sub(4)?;
+    if decl < 8 || span(d, marker, 2)? != b"\xff\xff" {
         return None;
     }
-    let count = u32le(d, decl - 8)? as usize;
+    let count = u32le(d, decl.checked_sub(8)?)? as usize;
     if count == 0 || count > 100_000 {
         return None;
     }
-    let mut ar = CArchive::new_continuous(d, decl - 4, 0, budget);
+    let mut ar = CArchive::new_continuous(d, marker, 0, budget);
     ar.ctx = crate::ctx::Ctx::of_within(d, budget);
     ar.calibrating = true;
     let first_slot = ar.map.len();
     let mut recs: Vec<(usize, String, Option<usize>)> = Vec::new();
     for _ in 0..count {
         match ar.read_object_expect("CMaterial") {
-            Ok(Child::Obj(i)) => match &ar.map[i] {
-                Slot::Object(Entity::Material { name, dib, .. }) => {
+            Ok(Child::Obj(i)) => match ar.map.get(i) {
+                Some(Slot::Object(Entity::Material { name, dib, .. })) => {
                     let dib_slot = match dib {
                         // An inline dib is the record's own next slot.
                         Child::Obj(j) if *j > i => Some(*j),
@@ -100,28 +112,32 @@ pub(crate) fn walk_archive(d: &[u8], base: usize, budget: &Budget) -> Option<Vec
     // <count:u32>` preamble (§4): the CLayer new-class record within a
     // few bytes.
     let end = ar.pos;
-    let tail = d.get(end..(end + 24).min(d.len()))?;
+    let tail = d.get(end..end.saturating_add(24).min(d.len()))?;
     let clayer = find(tail, b"\xff\xff\x02\x00\x06\x00CLayer", budget)?;
     if clayer < 8 {
         return None;
     }
-    let consumed = ar.map.len() - first_slot;
-    let abs_first = (base + 1).checked_sub(consumed)?;
+    let consumed = ar.map.len().checked_sub(first_slot)?;
+    let abs_first = base.checked_add(1)?.checked_sub(consumed)?;
     if abs_first == 0 {
         return None;
     }
     // throwaway index -> absolute: the CMaterial class landed on
     // `first_slot` in the throwaway map and on `abs_first` in the file's.
-    let shift = |i: usize| i - first_slot + abs_first;
-    Some(
-        recs.into_iter()
-            .map(|(i, name, dib)| MatSlot {
-                rel: shift(i),
+    // Every recorded index is at or past `first_slot`.
+    let shift = |i: usize| i.checked_sub(first_slot)?.checked_add(abs_first);
+    recs.into_iter()
+        .map(|(i, name, dib)| {
+            Some(MatSlot {
+                rel: shift(i)?,
                 name,
-                dib_rel: dib.map(shift),
+                dib_rel: match dib {
+                    Some(j) => Some(shift(j)?),
+                    None => None,
+                },
             })
-            .collect(),
-    )
+        })
+        .collect()
 }
 
 /// Walk the CMaterial region of `d`. Returns per-material relative slots,
@@ -130,16 +146,17 @@ pub(crate) fn walk_archive(d: &[u8], base: usize, budget: &Budget) -> Option<Vec
 /// any structural surprise.
 pub(crate) fn walk_region(d: &[u8], budget: &Budget) -> Option<Vec<MatSlot>> {
     let decl = find(d, b"\x09\x00CMaterial", budget)?;
-    if decl < 8 || &d[decl - 4..decl - 2] != b"\xff\xff" {
+    let marker = decl.checked_sub(4)?;
+    if decl < 8 || span(d, marker, 2)? != b"\xff\xff" {
         return None;
     }
-    let count = u32le(d, decl - 8)? as usize;
+    let count = u32le(d, decl.checked_sub(8)?)? as usize;
     if count == 0 || count > 100_000 {
         return None;
     }
     // The records lie one after the other: every byte is read once.
     budget.charge(d.len()).ok()?;
-    let mut p = decl + 2 + 9; // past namelen + "CMaterial"
+    let mut p = decl.checked_add(11)?; // past namelen + "CMaterial"
     let mut out = Vec::new();
     let mut rel = 0usize;
 
@@ -152,12 +169,12 @@ pub(crate) fn walk_region(d: &[u8], budget: &Budget) -> Option<Vec<MatSlot>> {
             p = p.checked_add(3)?; // 00 00 00 preamble
         }
         let start_rel = rel;
-        rel += 1 + pending_attrs;
+        rel = rel.checked_add(1)?.checked_add(pending_attrs)?;
         let dib_at = rel; // an inline dib takes the record's next owned slot
         let mut dibs = 0usize;
         let mut attrs = 0usize;
         let (name, np) = record(d, p, &mut dibs, &mut attrs, budget)?;
-        rel += dibs;
+        rel = rel.checked_add(dibs)?;
         pending_attrs = attrs;
         budget.reserve_of::<MatSlot>(1).ok()?;
         out.push(MatSlot {
@@ -190,44 +207,44 @@ fn record(
     let (name, np) = utf16(d, p, budget)?;
     p = np;
 
-    if d.get(p..p + 2)? == b"\x00\x00" {
+    if span(d, p, 2)? == b"\x00\x00" {
         // solid: 00 00 + RGBA + emptystr + 8B + opacity
-        p += 2 + 4;
+        p = p.checked_add(6)?;
         let (len, np) = utf16_end(d, p)?;
         if len != 0 {
             return None;
         }
-        p = np + 8 + 8;
-    } else if d.get(p..p + 4)? == b"\x01\x00\x00\x00" {
-        p += 4;
+        p = np.checked_add(16)?;
+    } else if span(d, p, 4)? == b"\x01\x00\x00\x00" {
+        p = p.checked_add(4)?;
         let w = u16le(d, p)?;
         if (w & 0x8000) != 0 && w != 0xFFFF {
             // inline dib: class-ref + subtype + len + payload (+opt u32)
-            *dibs += 1;
-            p += 2;
+            *dibs = dibs.checked_add(1)?;
+            p = p.checked_add(2)?;
             let _subtype = u32le(d, p)?;
-            let len = u32le(d, p + 4)? as usize;
+            let len = u32le(d, p.checked_add(4)?)? as usize;
             p = p.checked_add(8)?.checked_add(len)?;
             // optional post-payload u32: the filename marker sits at
             // +16 (absent) or +20 (present) past the applied-size pair
-            if d.get(p + 20..p + 23) == Some(b"\xff\xfe\xff") {
-                p += 4;
-            } else if d.get(p + 16..p + 19) != Some(b"\xff\xfe\xff") {
+            if span(d, p.checked_add(20)?, 3) == Some(b"\xff\xfe\xff") {
+                p = p.checked_add(4)?;
+            } else if span(d, p.checked_add(16)?, 3) != Some(b"\xff\xfe\xff") {
                 return None;
             }
         } else {
             // shared image: back-ref word, no owned slot
-            p += 2;
+            p = p.checked_add(2)?;
         }
-        p += 16; // applied size w + h
+        p = p.checked_add(16)?; // applied size w + h
         p = utf16_end(d, p)?.1; // the filename
                                 // rich tail: avg + 00 + avg2 + emptystr + u32 + 4B + opacity f64
-        p += 4 + 1 + 4;
+        p = p.checked_add(9)?;
         let (len, np) = utf16_end(d, p)?;
         if len != 0 {
             return None;
         }
-        p = np + 4 + 4 + 8;
+        p = np.checked_add(16)?;
     } else {
         return None;
     }
@@ -237,29 +254,29 @@ fn record(
     // CAttributeContainer class-ref whose body is a 3-byte preamble +
     // CAttributeNamed children until a null tag — one slot for the
     // container and one per dict) + a 1-byte trailer.
-    p += 1;
+    p = p.checked_add(1)?;
     let w = u16le(d, p)?;
-    p += 2;
+    p = p.checked_add(2)?;
     // A NEW holder (class-ref, empty body) does NOT consume a map slot:
     // production-model face refs pin material strides at 1 + inline dib
     // (+ attribute objects) with no holder contribution.
     let _ = w;
     let w2 = u16le(d, p)?;
-    p += 2;
+    p = p.checked_add(2)?;
     if (w2 & 0x8000) != 0 && w2 != 0xFFFF {
-        *attrs += 1; // the attribute container
-        p += 3; // its pid-less preamble
+        *attrs = attrs.checked_add(1)?; // the attribute container
+        p = p.checked_add(3)?; // its pid-less preamble
         loop {
             let c = u16le(d, p)?;
-            p += 2;
+            p = p.checked_add(2)?;
             if c == 0 {
                 break; // container's null terminator
             }
             if (c & 0x8000) == 0 || c == 0xFFFF {
                 return None; // grammar surprise
             }
-            *attrs += 1; // one CAttributeNamed dict
-            p += 3 + 4; // preamble + 4B
+            *attrs = attrs.checked_add(1)?; // one CAttributeNamed dict
+            p = p.checked_add(7)?; // preamble + 4B
             p = utf16_end(d, p)?.1; // the dictionary's name
             loop {
                 let (key_len, np) = utf16_end(d, p)?;
@@ -268,14 +285,14 @@ fn record(
                     break;
                 }
                 let t = *d.get(p)?;
-                p += 1;
+                p = p.checked_add(1)?;
                 p = attr_value_end(d, p, t, 0)?;
             }
-            p += 4; // dict u32 tail
+            p = p.checked_add(4)?; // dict u32 tail
         }
     }
     // null / back-ref attributes pointer: nothing owned.
-    p += 1; // trailer
+    p = p.checked_add(1)?; // trailer
     Some((name, p))
 }
 
@@ -286,20 +303,20 @@ pub(crate) fn attr_value_end(d: &[u8], p: usize, t: u8, depth: u32) -> Option<us
     }
     match t {
         0x00 => Some(p),
-        0x04 | 0x05 => Some(p + 4),
-        0x14 => Some(p + 104),
-        0x06 | 0x0c => Some(p + 8),
-        0x07 => Some(p + 1),
+        0x04 | 0x05 => p.checked_add(4),
+        0x14 => p.checked_add(104),
+        0x06 | 0x0c => p.checked_add(8),
+        0x07 => p.checked_add(1),
         0x0a => utf16_end(d, p).map(|(_, np)| np),
         0x0b => {
             let n = u32le(d, p)? as usize;
             if n > 1_000_000 {
                 return None;
             }
-            let mut q = p + 4;
+            let mut q = p.checked_add(4)?;
             for _ in 0..n {
                 let et = *d.get(q)?;
-                q = attr_value_end(d, q + 1, et, depth + 1)?;
+                q = attr_value_end(d, q.checked_add(1)?, et, depth.checked_add(1)?)?;
             }
             Some(q)
         }
@@ -322,7 +339,7 @@ pub(crate) fn links_from_walk(
         return None;
     }
     // The slots, once in a list and once in a table.
-    budget.charge(slots.len() + refs.len()).ok()?;
+    budget.charge(slots.len().saturating_add(refs.len())).ok()?;
     budget.reserve_of::<[usize; 3]>(slots.len()).ok()?;
     let rels: Vec<usize> = slots.iter().map(|s| s.rel).collect();
     let at: std::collections::HashSet<usize> = rels.iter().copied().collect();
@@ -336,14 +353,20 @@ pub(crate) fn links_from_walk(
         if shift == 0 {
             continue; // slot 0 is the MFC null index
         }
-        if solution == Some(shift) || rmax + shift >= bound {
+        if solution == Some(shift) || rmax.saturating_add(shift) >= bound {
             continue;
         }
-        // No reference is below `rmin`, so none is below the shift.
-        let landed = refs
-            .iter()
-            .position(|&q| !at.contains(&(q as usize - shift)));
-        budget.charge(landed.map_or(refs.len(), |k| k + 1)).ok()?;
+        // A reference whose slot under the shift would be negative cannot
+        // land on a material: it counts as the first miss, as any other
+        // slot that is not a material does.
+        let landed = refs.iter().position(|&q| {
+            (q as usize)
+                .checked_sub(shift)
+                .is_none_or(|s| !at.contains(&s))
+        });
+        budget
+            .charge(landed.map_or(refs.len(), |k| k.saturating_add(1)))
+            .ok()?;
         if landed.is_none() {
             if solution.is_some() {
                 // Multiple fits: ambiguous — refuse rather than guess.
@@ -356,7 +379,10 @@ pub(crate) fn links_from_walk(
     Some(
         rels.iter()
             .enumerate()
-            .filter_map(|(i, &x)| u16::try_from(x + shift).ok().map(|s| (s, i)))
+            .filter_map(|(i, &x)| {
+                let s = u16::try_from(x.checked_add(shift)?).ok()?;
+                Some((s, i))
+            })
             .collect(),
     )
 }
@@ -366,13 +392,23 @@ fn find(d: &[u8], needle: &[u8], budget: &Budget) -> Option<usize> {
     d.windows(needle.len()).position(|w| w == needle)
 }
 
+/// The `n` bytes at `p`, or `None` when they are not all there.
+fn span(d: &[u8], p: usize, n: usize) -> Option<&[u8]> {
+    d.get(p..)?.get(..n)
+}
+
 fn u16le(d: &[u8], p: usize) -> Option<u16> {
-    d.get(p..p + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    match *span(d, p, 2)? {
+        [a, b] => Some(u16::from_le_bytes([a, b])),
+        _ => None,
+    }
 }
 
 fn u32le(d: &[u8], p: usize) -> Option<u32> {
-    d.get(p..p + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    match *span(d, p, 4)? {
+        [a, b, c, e] => Some(u32::from_le_bytes([a, b, c, e])),
+        _ => None,
+    }
 }
 
 /// UTF-16 string record at exactly `p` -> (its characters, end offset).
@@ -385,8 +421,8 @@ fn utf16_end(d: &[u8], p: usize) -> Option<(usize, usize)> {
 /// UTF-16 string record at exactly `p` -> (string, end offset).
 fn utf16(d: &[u8], p: usize, budget: &Budget) -> Option<(String, usize)> {
     let (n, end) = utf16_end(d, p)?;
-    budget.reserve(3 * n).ok()?; // three bytes a character at most
-    let raw = &d[end - 2 * n..end];
+    budget.reserve(n.checked_mul(3)?).ok()?; // three bytes a character at most
+    let raw = d.get(end.checked_sub(n.checked_mul(2)?)?..end)?;
     let s: String = char::decode_utf16(
         raw.as_chunks::<2>()
             .0

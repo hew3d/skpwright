@@ -9,6 +9,17 @@
 //! read, then the others in its own order, and names a curve's stored ends
 //! while both are its members.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -172,7 +183,12 @@ impl EntityOrder {
         edges: &[crate::MeshEdge],
     ) -> Option<[usize; 2]> {
         let (ends, _) = *self.curve_ends.get(&(run?, curve))?;
-        let member = |k: usize| edges.get(k).is_some_and(|e| e.curve == Some(curve as u32));
+        let curve = u32::try_from(curve).ok();
+        let member = |k: usize| {
+            edges
+                .get(k)
+                .is_some_and(|e| e.curve.is_some() && e.curve == curve)
+        };
         ends.iter().all(|&k| member(k)).then_some(ends)
     }
 
@@ -206,7 +222,12 @@ impl EntityOrder {
         edges: &[crate::MeshEdge],
     ) -> Option<[usize; 2]> {
         let ends = *self.pointer_ends.get(&(run, curve))?;
-        let member = |k: usize| edges.get(k).is_some_and(|e| e.curve == Some(curve as u32));
+        let curve = u32::try_from(curve).ok();
+        let member = |k: usize| {
+            edges
+                .get(k)
+                .is_some_and(|e| e.curve.is_some() && e.curve == curve)
+        };
         ends.iter().all(|&k| member(k)).then_some(ends)
     }
 
@@ -374,9 +395,9 @@ pub(crate) fn arrange<T>(items: Vec<(Listed, T)>, listed: &[Listed]) -> (Vec<T>,
     }
     let after = listed.len();
     let mut keyed: Vec<(usize, T)> = (items.into_iter().enumerate())
-        .map(|(w, (l, t))| (rank.remove(&l).unwrap_or(after + w), t))
+        .map(|(w, (l, t))| (rank.remove(&l).unwrap_or(after.saturating_add(w)), t))
         .collect();
-    let moved = keyed.windows(2).any(|w| w[0].0 > w[1].0);
+    let moved = !keyed.is_sorted_by_key(|x| x.0);
     if moved {
         keyed.sort_by_key(|x| x.0);
     }
@@ -413,13 +434,16 @@ impl Beside {
             }
             out
         }
-        let of_anchor = |a: &crate::settings::Anchor| a.path.len() + a.second_path.len();
-        let mut paths = HashMap::new();
+        let of_anchor =
+            |a: &crate::settings::Anchor| a.path.len().saturating_add(a.second_path.len());
+        let mut paths: HashMap<_, usize> = HashMap::new();
         for x in &model.texts {
-            *paths.entry(x.def_index).or_default() += of_anchor(&x.anchor);
+            let n = paths.entry(x.def_index).or_default();
+            *n = n.saturating_add(of_anchor(&x.anchor));
         }
         for x in &model.dimensions {
-            *paths.entry(x.def_index).or_default() += of_anchor(&x.start) + of_anchor(&x.end);
+            let n = paths.entry(x.def_index).or_default();
+            *n = n.saturating_add(of_anchor(&x.start).saturating_add(of_anchor(&x.end)));
         }
         let mut definitions = HashMap::new();
         for (i, d) in model.definitions.iter().enumerate() {
@@ -466,11 +490,11 @@ impl Beside {
     pub(crate) fn cost(&self, run: &crate::GeometryRun) -> usize {
         let d = run.def_index;
         let here = d.and_then(|m| self.definitions.get(&m).copied());
-        let entities = self.guides(d).len()
-            + self.texts(d).len()
-            + self.dimensions(d).len()
-            + self.radials(d).len()
-            + self.snaps.get(&here).map_or(0, Vec::len);
+        let entities = (self.guides(d).len())
+            .saturating_add(self.texts(d).len())
+            .saturating_add(self.dimensions(d).len())
+            .saturating_add(self.radials(d).len())
+            .saturating_add(self.snaps.get(&here).map_or(0, Vec::len));
         // An entity is printed or looked up, an id of a path printed.
         let paths = self.paths.get(&d).copied().unwrap_or(0);
         entities.saturating_mul(16).saturating_add(paths)
@@ -506,7 +530,9 @@ pub(crate) fn by_ids(model: &RawModel, beside: &Beside, run: usize, ids: &[u64])
         held.flatten().cloned().unwrap_or_default()
     };
     for i in own(&beside.guides) {
-        add(model.guides[i].pid, Listed::Guide(i));
+        if let Some(x) = model.guides.get(i) {
+            add(x.pid, Listed::Guide(i));
+        }
     }
     for (i, p) in r.guide_points.iter().enumerate() {
         add(p.pid, Listed::GuidePoint(i));
@@ -518,20 +544,28 @@ pub(crate) fn by_ids(model: &RawModel, beside: &Beside, run: usize, ids: &[u64])
         add(s.pid, Listed::Section(i));
     }
     for i in own(&beside.texts) {
-        add(model.texts[i].pid, Listed::Text(i));
+        if let Some(x) = model.texts.get(i) {
+            add(x.pid, Listed::Text(i));
+        }
     }
     for i in own(&beside.dimensions) {
-        add(model.dimensions[i].pid, Listed::Dimension(i));
+        if let Some(x) = model.dimensions.get(i) {
+            add(x.pid, Listed::Dimension(i));
+        }
     }
     for i in own(&beside.radials) {
-        add(model.radial_dimensions[i].pid, Listed::Radial(i));
+        if let Some(x) = model.radial_dimensions.get(i) {
+            add(x.pid, Listed::Radial(i));
+        }
     }
     let here = (r.def_index).and_then(|m| beside.definitions.get(&m).copied());
     // A snap of no definition is the root's, and only that.
     if is_root || here.is_some() {
         let here = here.filter(|_| !is_root);
         for &i in beside.snaps.get(&here).into_iter().flatten() {
-            add(model.features.snaps[i].pid, Listed::Snap(i));
+            if let Some(x) = model.features.snaps.get(i) {
+                add(x.pid, Listed::Snap(i));
+            }
         }
     }
     (ids.iter())

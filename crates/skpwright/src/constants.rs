@@ -12,6 +12,17 @@
 //! reference, is derived from other content, or is not reproduced by the
 //! writer, and a differing one is reported as lost.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::builds;
 use crate::release::Release;
 
@@ -1433,14 +1444,23 @@ macro_rules! rendering {
 /// Whether the release's display settings block holds the `len` bytes at
 /// `off` of the 2017 one.
 fn in_block(r: Release, off: usize, len: usize) -> bool {
-    (r.rendering_parts().iter()).any(|&(a, b)| a <= off && off + len <= b)
+    (r.rendering_parts().iter()).any(|&(a, b)| a <= off && off.saturating_add(len) <= b)
+}
+
+/// The first `n` bytes of a constant.
+// bound: `n` is the length of a field in a release, which the table's
+// rows keep within the constant that fills it, outside the `mutation`
+// feature.
+#[allow(clippy::indexing_slicing)]
+fn first(bytes: &'static [u8], n: usize) -> &'static [u8] {
+    &bytes[..n]
 }
 
 /// The drawing base of an axes record: hidden, casts, receives, soft,
 /// smooth and, where the release holds it, locked.
 fn axes_drawbase(r: Release) -> Option<&'static [u8]> {
     let n = if r.drawbase_has_locked() { 6 } else { 5 };
-    Some(&[0, 1, 1, 0, 0, 0][..n])
+    Some(first(&[0, 1, 1, 0, 0, 0], n))
 }
 
 const R55: [StreamConstant; 2] = rendering!("constant stream rendering +55", 55, Z1);
@@ -1740,7 +1760,10 @@ pub(crate) const STREAM: &[StreamConstant] = &[
     stream(
         "constant BackgroundImage17.tail",
         F::PhotoTail,
-        Literal::At(|r| r.photo_has_size().then(|| &[0u8; 36][..r.photo_tail_len()])),
+        Literal::At(|r| {
+            r.photo_has_size()
+                .then(|| first(&[0u8; 36], r.photo_tail_len()))
+        }),
         Scene,
         Carry,
     ),
@@ -1948,7 +1971,7 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         F::B15,
         Literal::At(|r| {
             const B15: [u8; 15] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-            Some(&B15[..r.thumbnail_run_len()])
+            Some(first(&B15, r.thumbnail_run_len()))
         }),
         File,
         Carry,
@@ -1986,11 +2009,11 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         F::Z70,
         Literal::At(|r| {
             let n = if r.option_sets_after_axes() {
-                63 + r.options_tail_len()
+                63usize.saturating_add(r.options_tail_len())
             } else {
                 r.run_len(70)
             };
-            Some(&[0u8; 70][..n])
+            Some(first(&[0u8; 70], n))
         }),
         File,
         Carry,
@@ -2000,7 +2023,7 @@ pub(crate) const STREAM: &[StreamConstant] = &[
     stream(
         "constant File17.fonts_pre",
         F::FontsPre,
-        Literal::At(|r| (r.space_run_len() > 0).then(|| &[0u8; 3][..r.run_len(3)])),
+        Literal::At(|r| (r.space_run_len() > 0).then(|| first(&[0u8; 3], r.run_len(3)))),
         File,
         ReportOnly,
     ),
@@ -2017,7 +2040,7 @@ pub(crate) const STREAM: &[StreamConstant] = &[
         Literal::At(|r| {
             let end = r.dimension_defaults_range().1;
             let n = dimension_offsets().filter(|&o| o < end).count();
-            Some(&DIMENSION_UNMODELLED[..n])
+            Some(first(DIMENSION_UNMODELLED, n))
         }),
         File,
         Carry,
@@ -2058,7 +2081,7 @@ pub(crate) const STREAM: &[StreamConstant] = &[
     stream(
         "constant stream rendering +206",
         F::RenderingView(206),
-        Literal::At(|r| Some(&RENDERING_TAIL[..r.rendering_tail_len()])),
+        Literal::At(|r| Some(first(&RENDERING_TAIL, r.rendering_tail_len()))),
         File,
         Carry,
     ),
@@ -2067,6 +2090,8 @@ pub(crate) const STREAM: &[StreamConstant] = &[
 // ------------------------------------------------------------- the lookups
 
 /// The bytes the archive writer emits for the row named `class`.
+// bound: the callers name rows of the table, so a missing row is a table edit.
+#[allow(clippy::panic)]
 pub(crate) fn archive_bytes(class: &str) -> &'static [u8] {
     ARCHIVE
         .iter()
@@ -2078,6 +2103,8 @@ pub(crate) fn archive_bytes(class: &str) -> &'static [u8] {
 }
 
 /// The values the archive writer emits per position of the row `class`.
+// bound: the callers name rows of the table, so a missing row is a table edit.
+#[allow(clippy::panic)]
 pub(crate) fn archive_per_ordinal(class: &str) -> &'static [&'static [u8]] {
     ARCHIVE
         .iter()
@@ -2089,6 +2116,8 @@ pub(crate) fn archive_per_ordinal(class: &str) -> &'static [&'static [u8]] {
 }
 
 /// The literal of the XML row at `document`, `element` and `attribute`.
+// bound: the callers name rows of the table, so a missing row is a table edit.
+#[allow(clippy::panic)]
 pub(crate) fn xml_value(document: XmlDocument, element: &str, attribute: &str) -> &'static str {
     XML.iter()
         .find(|r| r.document == document && r.element == element && r.attribute == attribute)
@@ -2098,6 +2127,8 @@ pub(crate) fn xml_value(document: XmlDocument, element: &str, attribute: &str) -
 
 /// The literal of a stream field in `release`; `None` where the release
 /// does not store the field.
+// bound: the callers name fields of the table, so a missing field is a table edit.
+#[allow(clippy::panic)]
 pub(crate) fn stream_literal(field: StreamField, release: Release) -> Option<&'static [u8]> {
     match STREAM.iter().find(|r| r.field == field).map(|r| r.literal) {
         Some(Literal::At(f)) => f(release),
@@ -2106,6 +2137,8 @@ pub(crate) fn stream_literal(field: StreamField, release: Release) -> Option<&'s
 }
 
 /// The values of a stream field that is one per position, in order.
+// bound: the callers name fields of the table, so a missing field is a table edit.
+#[allow(clippy::panic)]
 pub(crate) fn stream_per_ordinal(field: StreamField) -> &'static [&'static [u8]] {
     match STREAM.iter().find(|r| r.field == field).map(|r| r.literal) {
         Some(Literal::PerOrdinal(v)) => v,
@@ -2115,6 +2148,8 @@ pub(crate) fn stream_per_ordinal(field: StreamField) -> &'static [&'static [u8]]
 
 /// The stored bytes of a stream field in `release`, zeros where the release
 /// lacks the field.
+// bound: every stored literal of a N-byte field is N bytes long, by the table.
+#[allow(clippy::panic)]
 pub(crate) fn stream_bytes<const N: usize>(field: StreamField, release: Release) -> [u8; N] {
     stream_literal(field, release).map_or([0; N], |b| {
         b.try_into()
@@ -2143,6 +2178,9 @@ pub(crate) fn rendering_fields() -> Vec<(usize, usize)> {
 }
 
 /// Writes the table's view fields into a display settings block.
+// bound: the guard keeps a row's offset below `RENDERING_LEN`, the size of
+// the block, and no row's field crosses its end.
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub(crate) fn rendering_overlay(block: &mut [u8]) {
     for r in STREAM {
         if let (StreamField::RenderingView(off), Literal::At(f)) = (r.field, r.literal) {
@@ -2166,11 +2204,15 @@ fn dimension_offsets() -> impl Iterator<Item = usize> {
 
 /// The bytes of `dimension_defaults` no setting holds, those a release
 /// stores first.
+// bound: every offset is below 61.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn dimension_unmodelled(block: &[u8; 61]) -> Vec<u8> {
     dimension_offsets().map(|o| block[o]).collect()
 }
 
 /// Writes `held` in their places.
+// bound: every offset is below 61.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn put_dimension_unmodelled(block: &mut [u8; 61], held: &[u8]) {
     for (o, &b) in dimension_offsets().zip(held) {
         block[o] = b;
@@ -2181,11 +2223,15 @@ pub(crate) fn put_dimension_unmodelled(block: &mut [u8; 61], held: &[u8]) {
 const TEXT_OFFSETS: [usize; 6] = [4, 5, 6, 7, 8, 13];
 
 /// The bytes of `text_defaults` no setting holds.
+// bound: every offset is below 22.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn text_unmodelled(block: &[u8; 22]) -> [u8; 6] {
     TEXT_OFFSETS.map(|o| block[o])
 }
 
 /// Writes `held` in their places.
+// bound: every offset is below 22.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn put_text_unmodelled(block: &mut [u8; 22], held: &[u8; 6]) {
     for (o, &b) in TEXT_OFFSETS.iter().zip(held) {
         block[*o] = b;

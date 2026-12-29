@@ -4,6 +4,17 @@
 //! gives an owner that carries nothing, and the name of an archive entry is
 //! no value.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::constants::Placed;
@@ -35,24 +46,24 @@ pub(crate) fn merge_notes(notes: &mut Vec<Note>) {
         _ => None,
     };
     let mut at = 0;
-    while at < notes.len() {
-        if let Some(f) = family(&notes[at]) {
-            let mut sum = notes[at].count().unwrap_or(0);
+    while let Some(note) = notes.get(at) {
+        if let Some(f) = family(note) {
+            let mut sum = note.count().unwrap_or(0);
             let mut again = false;
-            let mut next = at + 1;
-            while next < notes.len() {
-                if family(&notes[next]) == Some(f) {
-                    sum += notes.remove(next).count().unwrap_or(0);
+            let mut next = at.saturating_add(1);
+            while let Some(other) = notes.get(next) {
+                if family(other) == Some(f) {
+                    sum = sum.saturating_add(notes.remove(next).count().unwrap_or(0));
                     again = true;
                 } else {
-                    next += 1;
+                    next = next.saturating_add(1);
                 }
             }
-            if again {
-                notes[at] = super::replaced_note(f, sum);
+            if let Some(first) = notes.get_mut(at).filter(|_| again) {
+                *first = super::replaced_note(f, sum);
             }
         }
-        at += 1;
+        at = at.saturating_add(1);
     }
 }
 
@@ -128,13 +139,16 @@ impl Carried {
                 gone(&self.old_colours, &written.old_colours).count(),
             ),
             (CarriedFamily::HistoryEntry, unnumbered),
-            (CarriedFamily::UndecodedField, flags + blank),
-            (CarriedFamily::StyleText, texts.len() + usize::from(current)),
+            (CarriedFamily::UndecodedField, flags.saturating_add(blank)),
+            (
+                CarriedFamily::StyleText,
+                texts.len().saturating_add(usize::from(current)),
+            ),
             (CarriedFamily::MaterialSource, colours),
             (CarriedFamily::WorkingStyle, identity),
             (
                 CarriedFamily::DisplayRecord,
-                self.own_row_display().len() - written.own_row_display().len(),
+                (self.own_row_display().len()).saturating_sub(written.own_row_display().len()),
             ),
             (CarriedFamily::Constant, self.constants_lost(model, placed)),
         ]
@@ -153,18 +167,20 @@ impl Carried {
         let lines = (self.line_colours.iter().flatten())
             .filter(|c| !stock_line_colour(c))
             .count();
-        let display = self.display_records().len() + self.own_row_display().len();
+        let display = (self.display_records().len()).saturating_add(self.own_row_display().len());
         // The bits of faces and the records of texts, held as read or not,
         // and what a stream scene has no place for or no longer takes.
-        let entities = self.as_read.faces_with_bits(model)
-            + self.as_read.texts_held(model)
-            + self.as_read.lost(model)
-            + self.blank_page_names.len()
-            + gone(&self.scene_flags, &written.scene_flags).count()
+        let entities = (self.as_read.faces_with_bits(model))
+            .saturating_add(self.as_read.texts_held(model))
+            .saturating_add(self.as_read.lost(model))
+            .saturating_add(self.blank_page_names.len())
+            .saturating_add(gone(&self.scene_flags, &written.scene_flags).count())
             // A stream scene with a thumbnail has the flag 1.
-            + (written.scene_flags.keys())
-                .filter(|&&i| model.scenes.get(i).is_some_and(|s| s.thumbnail.is_some()))
-                .count();
+            .saturating_add(
+                (written.scene_flags.keys())
+                    .filter(|&&i| model.scenes.get(i).is_some_and(|s| s.thumbnail.is_some()))
+                    .count(),
+            );
         vec![
             (CarriedFamily::CameraByte, self.cameras.len()),
             (CarriedFamily::PaintFlag, self.paint_flags.len()),
@@ -173,7 +189,7 @@ impl Carried {
             (CarriedFamily::OldColor, self.old_colours.len()),
             (
                 CarriedFamily::StyleText,
-                self.style_texts.len() + usize::from(self.current_text.is_some()),
+                (self.style_texts.len()).saturating_add(usize::from(self.current_text.is_some())),
             ),
             (CarriedFamily::DisplayRecord, display),
             (CarriedFamily::UndecodedField, entities),

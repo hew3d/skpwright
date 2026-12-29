@@ -5,6 +5,17 @@
 //! of each untouched entry and the zlib-exact encoder for the rest.
 //! `model` reads the same [`Model`] as [`Model::parse`].
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::archive_tree::Record;
 use crate::budget::Budget;
 use crate::model::Error;
@@ -111,11 +122,12 @@ impl ArchiveDocument {
         }
         budget.charge(d.len())?;
         let earlier = crate::ctx::last_copy(d);
-        let d = &d[earlier..];
-        let (version, _) =
-            crate::header_info(d).ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
-        let start = crate::ctx::zip_start(d)
-            .ok_or_else(|| Error::damaged("no ZIP archive after the header".into()))?;
+        let malformed = || Error::damaged("malformed .skp header".into());
+        let d = d.get(earlier..).ok_or_else(malformed)?;
+        let (version, _) = crate::header_info(d).ok_or_else(malformed)?;
+        let no_zip = || Error::damaged("no ZIP archive after the header".into());
+        let start = crate::ctx::zip_start(d).ok_or_else(no_zip)?;
+        let header = d.get(..start).ok_or_else(no_zip)?;
         let zip = zip::Archive::open(d, start, budget)?;
         // The copies of the header and of the source.
         budget.reserve(start.saturating_add(d.len()))?;
@@ -127,7 +139,7 @@ impl ArchiveDocument {
             // one method the writer declares; a stored entry (method 0)
             // is re-encoded from its content.
             let raw = (e.method() == 8).then(|| zip.raw(e));
-            budget.reserve(e.name.len() + raw.map_or(0, <[u8]>::len))?;
+            budget.reserve(e.name.len().saturating_add(raw.map_or(0, <[u8]>::len)))?;
             let raw = raw.map(<[u8]>::to_vec);
             entries.push(Entry {
                 name: e.name.clone(),
@@ -140,11 +152,15 @@ impl ArchiveDocument {
             return Err(Error::damaged("2026 container without model.dat".into()));
         }
         for e in &entries {
-            budget.reserve(e.name.len() + std::mem::size_of::<(String, usize)>())?;
+            budget.reserve(
+                e.name
+                    .len()
+                    .saturating_add(std::mem::size_of::<(String, usize)>()),
+            )?;
         }
         let places = places_of(&entries);
         Ok(ArchiveDocument {
-            header: d[..start].to_vec(),
+            header: header.to_vec(),
             version,
             entries,
             places,
@@ -170,12 +186,13 @@ impl ArchiveDocument {
     pub(crate) fn blank(version: &str, revision: crate::Revision) -> ArchiveDocument {
         let mut header = Vec::new();
         for s in ["SketchUp Model", version] {
-            header.extend([0xFF, 0xFE, 0xFF, s.encode_utf16().count() as u8]);
+            let [length, ..] = s.encode_utf16().count().to_le_bytes();
+            header.extend([0xFF, 0xFE, 0xFF, length]);
             header.extend(s.encode_utf16().flat_map(u16::to_le_bytes));
         }
-        header.extend(HEADER_MAGIC);
-        let at = header.len() - 2;
-        header[at..].copy_from_slice(&revision.number().to_le_bytes());
+        let [magic @ .., _, _] = HEADER_MAGIC;
+        header.extend(magic);
+        header.extend(revision.number().to_le_bytes());
         header.extend(crate::env::random_bytes());
         ArchiveDocument {
             header,
@@ -259,8 +276,9 @@ impl ArchiveDocument {
         self.entries.insert(at, e);
         // The new entry and those it moved up, `model.dat` alone in a
         // document this crate made.
-        for (i, e) in self.entries.iter().enumerate().skip(at + 1).rev() {
-            if self.places.get(&e.name) == Some(&(i - 1)) {
+        let moved = self.entries.iter().enumerate().skip(at.saturating_add(1));
+        for (i, e) in moved.rev() {
+            if self.places.get(&e.name) == i.checked_sub(1).as_ref() {
                 self.places.insert(e.name.clone(), i);
             }
         }
@@ -371,8 +389,9 @@ impl ArchiveDocument {
         if self.edited && has_word_block(&self.header) {
             let crcs: Vec<u32> = streams.iter().map(|(c, _)| *c).collect();
             if let Some(w) = self.integrity_word(&crcs) {
-                let at = out.len() - 4;
-                out[at..].copy_from_slice(&w.to_le_bytes());
+                if let Some(word) = out.last_chunk_mut::<4>() {
+                    *word = w.to_le_bytes();
+                }
             }
         }
         out.extend(zip::write_archive(&out_entries).map_err(Error::limit)?);
@@ -409,7 +428,9 @@ impl ArchiveDocument {
     /// [`verify`](Self::verify), the read of `model.dat` charged to
     /// `budget`.
     pub(crate) fn verify_within(&self, file: &[u8], budget: &Budget) -> Result<(), Error> {
-        let file = &file[crate::ctx::last_copy(file)..];
+        let file = file
+            .get(crate::ctx::last_copy(file)..)
+            .ok_or_else(|| Error::damaged("malformed .skp header".into()))?;
         let written = self.rebuild()?;
         if written != file {
             let at = written
@@ -624,11 +645,11 @@ impl Entries for Held<'_> {
     /// A copy, charged each time as an inflation is.
     fn read(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
         let entries = &self.doc.entries;
-        let at = entries.iter().position(|e| e.name == name);
-        let scanned = at.map_or(entries.len(), |i| i + 1);
+        let at = entries.iter().enumerate().find(|(_, e)| e.name == name);
+        let scanned = at.map_or(entries.len(), |(i, _)| i.saturating_add(1));
         self.budget.charge(zip::lookup_work(scanned, name))?;
-        at.map(|i| {
-            let content = &entries[i].content;
+        at.map(|(_, e)| {
+            let content = &e.content;
             self.budget.copy(content.len())?;
             Ok(content.clone())
         })
@@ -647,7 +668,8 @@ fn has_word_block(header: &[u8]) -> bool {
     header
         .len()
         .checked_sub(13)
-        .is_some_and(|at| header[at..].starts_with(b"VFF"))
+        .and_then(|at| header.get(at..))
+        .is_some_and(|block| block.starts_with(b"VFF"))
 }
 
 #[cfg(test)]

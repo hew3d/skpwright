@@ -7,6 +7,17 @@
 //! id. What is kept grows with the placements and the runs that hold an id,
 //! not with the runs searched from.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{BTreeSet, HashMap};
 
 use crate::RawModel;
@@ -89,7 +100,7 @@ impl Run {
             start: usize,
             may: &dyn Fn(Span) -> bool,
         ) -> Option<usize> {
-            if low + len <= start {
+            if low.saturating_add(len) <= start {
                 return None;
             }
             turn();
@@ -100,8 +111,9 @@ impl Run {
                 return Some(low);
             }
             let half = len / 2;
-            seek(spans, (2 * node, low, half), start, may)
-                .or_else(|| seek(spans, (2 * node + 1, low + half, half), start, may))
+            let (left, high) = (node.saturating_mul(2), low.saturating_add(half));
+            seek(spans, (left, low, half), start, may)
+                .or_else(|| seek(spans, (left.saturating_add(1), high, half), start, may))
         }
         seek(&self.spans, (1, 0, self.spans.len() / 2), start, may)
     }
@@ -150,6 +162,10 @@ impl Below {
     /// two runs place each other: [`definition_order`] refuses that.
     ///
     /// [`definition_order`]: crate::stream_build::definition_order
+    // bound: `runs` and `met` have one entry for each run, `run_of_ref`
+    // gives a run of the model, and `spans` has `2 * leaves` nodes for the
+    // tree of `leaves` leaves.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     pub(crate) fn new(model: &RawModel, run_of_ref: impl Fn(u32) -> Option<usize>) -> Below {
         let mut runs: Vec<Run> = (model.geometry.iter().enumerate())
             .map(|(r, run)| {
@@ -227,7 +243,7 @@ impl Below {
             holders.numbers.extend(self.runs.get(r).map(Run::number));
         }
         holders.read = list.len();
-        let holders = &self.holders[&pid];
+        let holders = self.holders.get(&pid)?;
         let may = |s: Span| holders.any(s.low, s.high);
         let mut path: Vec<(usize, Placement)> = Vec::new();
         // The least number of placements each run was searched at.
@@ -235,8 +251,11 @@ impl Below {
         let mut open = vec![(start.run, 0)];
         let mut found = None;
         while let Some((r, next)) = open.pop() {
-            let depth = start.depth + path.len();
-            let run = &self.runs[r];
+            let depth = start.depth.saturating_add(path.len());
+            let Some(run) = self.runs.get(r) else {
+                path.pop();
+                continue;
+            };
             if next == 0 {
                 turn();
                 let before = depths.get(&r).is_some_and(|&d| d <= depth);
@@ -255,22 +274,24 @@ impl Below {
                 path.pop();
                 continue;
             };
-            let (placement, child) = run.placed[at];
+            let Some(&(placement, child)) = run.placed.get(at) else {
+                path.pop();
+                continue;
+            };
             path.push((r, placement));
-            if may(Span {
-                low: self.runs[child].number(),
-                high: self.runs[child].number(),
-            }) {
+            let number = self.runs.get(child).map(Run::number);
+            if number.is_some_and(|n| may(Span { low: n, high: n })) {
                 found = Some(child);
                 break;
             }
-            open.push((r, at + 1));
+            open.push((r, at.saturating_add(1)));
             open.push((child, 0));
         }
         let run = found?;
-        let own = self.runs[start.run].own.filter(|_| start.own);
+        let own = self.runs.get(start.run).and_then(|s| s.own);
+        let own = own.filter(|_| start.own);
         if let Some(own) = own.filter(|own| path.first().is_some_and(|p| own.at < p.1.at)) {
-            if start.depth + path.len() <= DEPTH {
+            if start.depth.saturating_add(path.len()) <= DEPTH {
                 path.insert(0, (start.run, own));
             }
         }
@@ -286,7 +307,7 @@ impl Below {
         depth: usize,
         holders: &Holders,
     ) -> Option<(usize, Vec<(usize, Placement)>)> {
-        let run = &self.runs[r];
+        let run = self.runs.get(r)?;
         let numbers = &holders.numbers;
         if numbers.range(run.span.low..run.first).next().is_some() {
             return None;
@@ -299,12 +320,13 @@ impl Below {
         let mut path = Vec::new();
         while at != r {
             turn();
-            if numbers.contains(&self.runs[at].number()) {
+            let met = self.runs.get(at)?;
+            if numbers.contains(&met.number()) {
                 (found, keep) = (at, path.len());
             }
-            let from = self.runs[at].from?;
+            let from = met.from?;
             path.push(from);
-            if depth + path.len() > DEPTH + 1 {
+            if depth.saturating_add(path.len()) > DEPTH.saturating_add(1) {
                 return None;
             }
             at = from.0;

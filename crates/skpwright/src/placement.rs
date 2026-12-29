@@ -1,6 +1,17 @@
 //! The placement tree of a model: every path of placements from the
 //! model's own entities.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{HashMap, HashSet};
 
 use crate::{
@@ -93,12 +104,12 @@ impl Iterator for Walk<'_> {
         let frame = self.frames.last_mut()?;
         let (run, position) = (frame.run, frame.next);
         let placed = frame.placed.get(position)?;
-        frame.next += 1;
+        frame.next = frame.next.saturating_add(1);
         let transform = Transform(placed.transform).then(&frame.transform);
         let instance = model.tables.instance_at(run, position);
         let definition = model.definition_of_ref(placed.defref);
         let recursive = definition.is_some_and(|d| self.open.contains(&d));
-        let mut path = Vec::with_capacity(self.path.len() + 1);
+        let mut path = Vec::with_capacity(self.path.len().saturating_add(1));
         path.extend_from_slice(&self.path);
         path.push(instance);
 
@@ -121,7 +132,7 @@ impl Iterator for Walk<'_> {
                 self.path.pop();
             }
         }
-        self.left -= 1;
+        self.left = self.left.saturating_sub(1);
         self.truncated = self.left == 0 && !self.frames.is_empty();
         Some(Visit {
             path,
@@ -206,13 +217,13 @@ impl Model {
             let top = stack.last_mut()?;
             if let Some(placed) = top.placed.get(top.next) {
                 let Some(d) = self.definition_of_ref(placed.defref) else {
-                    top.next += 1;
+                    top.next = top.next.saturating_add(1);
                     top.count = top.count.saturating_add(1);
                     continue;
                 };
                 match counts.get(&d) {
                     Some(&Some(below)) => {
-                        top.next += 1;
+                        top.next = top.next.saturating_add(1);
                         top.count = top.count.saturating_add(below).saturating_add(1);
                     }
                     Some(None) => return None,

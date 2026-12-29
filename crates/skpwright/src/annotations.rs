@@ -1,6 +1,17 @@
 //! Guides, texts and dimensions: their views, their data structs and what
 //! texts and dimensions are attached to.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::handles::Container;
 use crate::index::{Kind, NOT_VERTICES};
 use crate::stream_build::inch;

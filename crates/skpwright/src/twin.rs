@@ -11,6 +11,17 @@
 //! points, a font's height, the fog's distances and a snap's position to
 //! the stored inches.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 /// A length, or three of them, compared by bits.
 pub trait Length: Copy {
     /// Whether the two have the same bits.
@@ -124,8 +135,8 @@ impl PointTwins {
         meters
             .iter()
             .enumerate()
-            .map(|(i, m)| match twins {
-                Some(t) => t[i].inches_of(*m, &convert),
+            .map(|(i, m)| match twins.and_then(|t| t.get(i)) {
+                Some(t) => t.inches_of(*m, &convert),
                 None => m.map(&convert),
             })
             .collect()

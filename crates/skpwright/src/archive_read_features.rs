@@ -3,6 +3,17 @@
 //! `archive_read::parse_entries`; every child record this module knows is
 //! listed, and one it does not know is reported, as in `archive_read`.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::archive_catalogue::SKIPPED;
@@ -155,8 +166,8 @@ fn pattern_name_in(xml: &str) -> Option<String> {
 
 /// The name an `environment.xml` carries.
 fn environment_name_in(xml: &str) -> Option<String> {
-    let i = xml.find("<env:environment ")? + "<env:environment ".len();
-    let a = ordered_attrs(&xml[i..i + crate::archive_read::tag_end(&xml[i..])?]);
+    let (_, rest) = xml.split_once("<env:environment ")?;
+    let a = ordered_attrs(rest.get(..crate::archive_read::tag_end(rest)?)?);
     a.into_iter().find(|(k, _)| k == "name").map(|(_, v)| v)
 }
 
@@ -184,8 +195,9 @@ pub(crate) fn hatch_patterns(
     let Some(items) = pool(&wrapper, HATCH_ITEMS, diags) else {
         return table;
     };
-    if diags[before..]
+    if diags
         .iter()
+        .skip(before)
         .any(|d| matches!(d, Diagnostic::Skipped { class, .. } if class.starts_with("damaged ")))
     {
         zip.leave_out("hatchpatterns/");
@@ -200,7 +212,7 @@ pub(crate) fn hatch_patterns(
             }
             Err(_) => {
                 zip.leave_out("hatchpatterns/");
-                skipped(diags, "hatch pattern", r.off - 6, r.data.len() + 6)
+                skipped(diags, "hatch pattern", r.record_at(), r.record_len())
             }
         }
     }
@@ -230,8 +242,8 @@ fn item(
         skipped(
             diags,
             "hatch pattern names differ",
-            r.off - 6,
-            r.data.len() + 6,
+            r.record_at(),
+            r.record_len(),
         );
     }
     let mut pattern = HatchPattern {
@@ -245,7 +257,7 @@ fn item(
         if !path.is_empty() {
             pattern.thumbnail = zip.read(&path).ok().flatten();
             if pattern.thumbnail.is_none() {
-                skipped(diags, path, t.at - 6, t.len + 6);
+                skipped(diags, path, t.at.saturating_sub(6), t.len.saturating_add(6));
             }
         }
     }
@@ -289,7 +301,7 @@ fn item(
             diags,
             r,
         ),
-        None => skipped(diags, xml_entry(&name), r.off - 6, r.data.len() + 6),
+        None => skipped(diags, xml_entry(&name), r.record_at(), r.record_len()),
     }
     Ok((id, pattern))
 }
@@ -316,8 +328,8 @@ fn definition(
         skipped(
             diags,
             "hatchpattern.xml without a pattern",
-            r.off - 6,
-            r.data.len() + 6,
+            r.record_at(),
+            r.record_len(),
         );
         return;
     };
@@ -339,8 +351,8 @@ fn definition(
             None => skipped(
                 diags,
                 "hatch pattern data does not tile as lines",
-                r.off - 6,
-                r.data.len() + 6,
+                r.record_at(),
+                r.record_len(),
             ),
         }
     }
@@ -350,7 +362,7 @@ fn definition(
             let entry = format!("hatchpatterns/{folder}/{}", path.trim_start_matches("./"));
             let png = zip.read(&entry).ok().flatten();
             if png.is_none() {
-                skipped(diags, entry, r.off - 6, r.data.len() + 6);
+                skipped(diags, entry, r.record_at(), r.record_len());
             }
             pattern.texture = Some(HatchTexture {
                 id: t.get("id").and_then(|v| v.parse().ok()).unwrap_or(1),
@@ -385,13 +397,14 @@ pub(crate) fn features(
                 continue;
             };
             let slot = entity_id(&m).ok().and_then(|id| materials.get(&id));
-            match (slot, hatches.index.get(&hid)) {
-                (Some(slot), Some(h)) => f.material_hatch.push((*slot as usize - 1, *h)),
+            let at = slot.and_then(|s| usize::from(*s).checked_sub(1));
+            match (at, hatches.index.get(&hid)) {
+                (Some(at), Some(h)) => f.material_hatch.push((at, *h)),
                 _ => skipped(
                     diags,
                     "material hatch reference",
-                    r.off - 6,
-                    r.data.len() + 6,
+                    r.record_at(),
+                    r.record_len(),
                 ),
             }
         }
@@ -460,7 +473,7 @@ pub(crate) struct Scanned<'a> {
 
 /// A layer's index in `RawModel::layers` from its id.
 fn layer_index(layers: &HashMap<u32, u16>, id: u32) -> Option<usize> {
-    layers.get(&id).map(|slot| *slot as usize - 1)
+    usize::from(*layers.get(&id)?).checked_sub(1)
 }
 
 /// The layers' line styles and page behavior, and the layer folders.
@@ -508,7 +521,7 @@ fn layer_features(
             if let Some(sr) = l.get(LAYER_LINE_STYLE) {
                 match uint(Some(sr)).and_then(|id| line_styles.get(&id)) {
                     Some(s) => f.layer_line_styles.push((index, *s)),
-                    None => skipped(diags, "layer line style", sr.off - 6, sr.data.len() + 6),
+                    None => skipped(diags, "layer line style", sr.record_at(), sr.record_len()),
                 }
             }
         }
@@ -538,7 +551,12 @@ fn layer_features(
     // no list, and its own flags stay clear. Another value of its records
     // is carried ([`crate::carried::constants`]).
     if !plain {
-        skipped(diags, "layer folder root", root.at - 6, root.len + 6);
+        skipped(
+            diags,
+            "layer folder root",
+            root.at.saturating_sub(6),
+            root.len.saturating_add(6),
+        );
     }
     f.layer_folders = folders;
 }
@@ -561,7 +579,7 @@ fn folder_children(
     let mut out = Vec::new();
     let mut ok = true;
     let Ok(sub) = Node::of(sub) else {
-        skipped(diags, "layer folders", sub.off - 6, sub.data.len() + 6);
+        skipped(diags, "layer folders", sub.record_at(), sub.record_len());
         return (out, false);
     };
     report_unknown(&sub, &[FOLDER], "layer folders", diags);
@@ -570,14 +588,14 @@ fn folder_children(
             skipped(
                 diags,
                 "layer folders nested too deep",
-                r.off - 6,
-                r.data.len() + 6,
+                r.record_at(),
+                r.record_len(),
             );
             ok = false;
             continue;
         }
         let Ok(fnode) = Node::of(r) else {
-            skipped(diags, "layer folder", r.off - 6, r.data.len() + 6);
+            skipped(diags, "layer folder", r.record_at(), r.record_len());
             ok = false;
             continue;
         };
@@ -603,8 +621,8 @@ fn folder_children(
             skipped(
                 diags,
                 "layer folder member list",
-                r.off - 6,
-                r.data.len() + 6,
+                r.record_at(),
+                r.record_len(),
             );
             ok = false;
         }
@@ -614,12 +632,12 @@ fn folder_children(
                 // Of an id of one byte.
                 None if n.budget.reserve(SKIPPED).is_err() => break,
                 None => {
-                    skipped(diags, "layer folder member", r.off - 6, r.data.len() + 6);
+                    skipped(diags, "layer folder member", r.record_at(), r.record_len());
                     ok = false;
                 }
             }
         }
-        let (folders, inner) = folder_children(&fnode, layers, depth + 1, diags);
+        let (folders, inner) = folder_children(&fnode, layers, depth.saturating_add(1), diags);
         ok &= inner;
         out.push(LayerFolder {
             name: text(fnode.get(FOLDER_NAME)),
@@ -641,22 +659,24 @@ fn crs(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<Crs> {
         return None;
     }
     let Ok(n) = Node::of(r) else {
-        skipped(diags, "crs", r.off - 6, r.data.len() + 6);
+        skipped(diags, "crs", r.record_at(), r.record_len());
         return None;
     };
     // A record that is there but not an f64 is reported and reads as 0.
     let f64_of = |tag: u16, diags: &mut Vec<Diagnostic>| match n.get(tag) {
         None => 0.0,
-        Some(r) if r.data.len() == 8 => f64::from_le_bytes(r.data.try_into().unwrap()),
-        Some(r) => {
-            skipped(
-                diags,
-                format!("crs record {tag:#06x}"),
-                r.off - 6,
-                r.data.len() + 6,
-            );
-            0.0
-        }
+        Some(r) => match <[u8; 8]>::try_from(r.data) {
+            Ok(a) => f64::from_le_bytes(a),
+            Err(_) => {
+                skipped(
+                    diags,
+                    format!("crs record {tag:#06x}"),
+                    r.record_at(),
+                    r.record_len(),
+                );
+                0.0
+            }
+        },
     };
     let mut c = Crs {
         eastings: f64_of(0x7E91, diags),
@@ -673,8 +693,8 @@ fn crs(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<Crs> {
         map_unit: text(n.get(0x7E9D)),
         map_unit_meters: n
             .get(0x7E9E)
-            .and_then(|r| r.data.get(..8))
-            .map(|b| f64::from_le_bytes(b.try_into().unwrap())),
+            .and_then(|r| crate::extract::le_bytes::<8>(r.data, 0))
+            .map(f64::from_le_bytes),
         tgl_id: text(n.get(0x7E9F)),
         calibration_file_name: text(n.get(0x7EA0)),
         unknown: Vec::new(),
@@ -709,8 +729,7 @@ fn crs(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<Crs> {
 }
 
 fn f32_of(r: Option<Rec<'_>>) -> Option<f32> {
-    let b = r?.data;
-    (b.len() == 4).then(|| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    <[u8; 4]>::try_from(r?.data).ok().map(f32::from_le_bytes)
 }
 
 /// The rendering options' hatch settings; `None` while they are the
@@ -725,8 +744,8 @@ fn render_hatch(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<RenderHat
         skipped(
             diags,
             "rendering hatch",
-            inner.off - 6,
-            inner.data.len() + 6,
+            inner.record_at(),
+            inner.record_len(),
         );
         return None;
     };
@@ -749,16 +768,16 @@ fn render_hatch(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<RenderHat
         skipped(
             diags,
             "rendering hatch",
-            inner.off - 6,
-            inner.data.len() + 6,
+            inner.record_at(),
+            inner.record_len(),
         )
     };
-    let color: [u8; 4] = match h.get(RO_COLOR).map(|c| c.data) {
-        Some(c) if c.len() == 4 => [c[0], c[1], c[2], c[3]],
-        _ => {
-            bad(diags);
-            return None;
-        }
+    let Some(color) = h
+        .get(RO_COLOR)
+        .and_then(|c| <[u8; 4]>::try_from(c.data).ok())
+    else {
+        bad(diags);
+        return None;
     };
     let (Some(x_scale), Some(y_scale), Some(rotation)) = (
         f32_of(h.get(RO_X_SCALE)),
@@ -794,9 +813,7 @@ fn render_hatch(top: &Node<'_>, diags: &mut Vec<Diagnostic>) -> Option<RenderHat
     // rest at its defaults there is nothing of the hatch to carry.
     let fill = ro
         .get(RO_SECTION_FILL)
-        .map(|c| c.data)
-        .filter(|c| c.len() == 4)
-        .map(|c| [c[0], c[1], c[2], c[3]]);
+        .and_then(|c| <[u8; 4]>::try_from(c.data).ok());
     let plain = RenderHatch {
         color: fill.unwrap_or(RenderHatch::default().color),
         ..RenderHatch::default()
@@ -827,14 +844,12 @@ pub(crate) const MATERIAL_ATTRS: [&str; 11] = [
 pub(crate) fn ordered_attrs(tag: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = tag.trim_end_matches('/');
-    while let Some(eq) = rest.find("=\"") {
-        let key = rest[..eq].trim().to_string();
-        let v0 = eq + 2;
-        let Some(len) = rest[v0..].find('"') else {
+    while let Some((key, value)) = rest.split_once("=\"") {
+        let Some((value, after)) = value.split_once('"') else {
             break;
         };
-        out.push((key, crate::archive_read::unescape(&rest[v0..v0 + len])));
-        rest = &rest[v0 + len + 1..];
+        out.push((key.trim().to_string(), crate::archive_read::unescape(value)));
+        rest = after;
     }
     out
 }
@@ -853,25 +868,28 @@ pub(crate) struct Elem {
 /// tag, or a self-closing tag. Comments and declarations are skipped.
 pub(crate) fn elements(s: &str) -> Vec<Elem> {
     let mut out = Vec::new();
-    let mut i = 0;
-    while let Some(lt) = s[i..].find('<') {
-        let start = i + lt;
-        let rest = &s[start..];
+    let mut unread = s;
+    while let Some(rest) = unread.find('<').and_then(|lt| unread.get(lt..)) {
         if let Some(c) = rest.strip_prefix("<!--") {
-            match c.find("-->") {
-                Some(e) => i = start + 4 + e + 3,
+            match c.split_once("-->") {
+                Some((_, after)) => unread = after,
                 None => break,
             }
             continue;
         }
-        let Some(gt) = crate::archive_read::tag_end(rest) else {
+        // The start tag through its `>`, and what follows it.
+        let Some((start, after)) = crate::archive_read::tag_end(rest)
+            .and_then(|gt| rest.split_at_checked(gt.checked_add(1)?))
+        else {
+            break;
+        };
+        let Some(tag) = start.strip_prefix('<').and_then(|t| t.strip_suffix('>')) else {
             break;
         };
         if rest.starts_with("<?") || rest.starts_with("</") {
-            i = start + gt + 1;
+            unread = after;
             continue;
         }
-        let tag = &rest[1..gt];
         let (name, attr_text) = tag.split_once(char::is_whitespace).unwrap_or((tag, ""));
         let name = name.trim_end_matches('/');
         if tag.ends_with('/') {
@@ -879,22 +897,22 @@ pub(crate) fn elements(s: &str) -> Vec<Elem> {
                 name: name.to_string(),
                 attrs: ordered_attrs(attr_text),
                 text: String::new(),
-                raw: rest[..=gt].to_string(),
+                raw: start.to_string(),
             });
-            i = start + gt + 1;
+            unread = after;
             continue;
         }
         let close = format!("</{name}>");
-        let Some(end) = rest[gt + 1..].find(&close).map(|e| gt + 1 + e) else {
+        let Some((body, after)) = after.split_once(&close) else {
             break;
         };
         out.push(Elem {
             name: name.to_string(),
             attrs: ordered_attrs(attr_text),
-            text: crate::archive_read::unescape(rest[gt + 1..end].trim()),
-            raw: rest[..end + close.len()].to_string(),
+            text: crate::archive_read::unescape(body.trim()),
+            raw: [start, body, &close].concat(),
         });
-        i = start + end + close.len();
+        unread = after;
     }
     out
 }
@@ -952,7 +970,7 @@ fn pbr_materials(
             folders,
             zip,
             diags,
-            (r.off - 6, r.data.len() + 6),
+            (r.record_at(), r.record_len()),
         );
         // Listed only with a `pbrMR` block, and not for the unused `trans`
         // alone: a material of an older file can hold it. An entry is
@@ -963,9 +981,19 @@ fn pbr_materials(
             ..PbrMaterial::default()
         };
         if xml.contains("<mat:pbrMR") && p != plain {
-            f.material_pbr.push((*slot as usize - 1, p));
+            if let Some(at) = usize::from(*slot).checked_sub(1) {
+                f.material_pbr.push((at, p));
+            }
         }
     }
+}
+
+/// The text of the start tag `s` is inside of, up to its `>`; all of `s`
+/// when it does not end.
+fn start_tag(s: &str) -> &str {
+    crate::archive_read::tag_end(s)
+        .and_then(|end| s.get(..end))
+        .unwrap_or(s)
 }
 
 /// The physically based properties in a `material.xml`.
@@ -981,10 +1009,8 @@ fn pbr_of(
     let bad = |diags: &mut Vec<Diagnostic>, what: &str| {
         skipped(diags, format!("material.xml {what}"), at.0, at.1)
     };
-    if let Some(i) = xml.find("<mat:material ") {
-        let tag = &xml[i + "<mat:material ".len()..];
-        let tag = &tag[..crate::archive_read::tag_end(tag).unwrap_or(tag.len())];
-        let attrs = ordered_attrs(tag);
+    if let Some((_, tag)) = xml.split_once("<mat:material ") {
+        let attrs = ordered_attrs(start_tag(tag));
         let get = |k: &str| attrs.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
         let uint = |k: &str, d: u32, diags: &mut Vec<Diagnostic>| match get(k) {
             None => d,
@@ -1012,10 +1038,9 @@ fn pbr_of(
     // The scale a material gives the block: 1 for a solid colour, the
     // applied size of its texture otherwise.
     let own_scale = || {
-        let t = xml.find("<mat:texture ").map(|i| {
-            let t = &xml[i + "<mat:texture ".len()..];
-            ordered_attrs(&t[..crate::archive_read::tag_end(t).unwrap_or(t.len())])
-        });
+        let t = xml
+            .split_once("<mat:texture ")
+            .map(|(_, t)| ordered_attrs(start_tag(t)));
         let num = |t: &[(String, String)], k: &str| {
             t.iter()
                 .find(|(a, _)| a == k)
@@ -1029,16 +1054,19 @@ fn pbr_of(
             None => (1.0, 1.0),
         }
     };
-    let Some(open) = xml.find("<mat:pbrMR") else {
+    let Some((_, after)) = xml.split_once("<mat:pbrMR") else {
         return p;
     };
-    let after = &xml[open + "<mat:pbrMR".len()..];
-    let Some(gt) = crate::archive_read::tag_end(after) else {
+    let Some((head, inner)) = crate::archive_read::tag_end(after)
+        .and_then(|gt| after.split_at_checked(gt))
+        .and_then(|(head, tail)| Some((head, tail.strip_prefix('>')?)))
+    else {
         return p;
     };
-    let attrs = ordered_attrs(&after[..gt]);
-    let inner = &after[gt + 1..];
-    let inner = &inner[..inner.find("</mat:pbrMR>").unwrap_or(inner.len())];
+    let attrs = ordered_attrs(head);
+    let inner = inner
+        .split_once("</mat:pbrMR>")
+        .map_or(inner, |(inner, _)| inner);
     let scale = |k: &str| {
         attrs
             .iter()
@@ -1240,7 +1268,7 @@ fn environments(
                 }
                 Err(_) => {
                     zip.leave_out("environments/");
-                    skipped(diags, "environment", r.off - 6, r.data.len() + 6)
+                    skipped(diags, "environment", r.record_at(), r.record_len())
                 }
             }
         }
@@ -1251,8 +1279,8 @@ fn environments(
             None => skipped(
                 diags,
                 "current environment",
-                cur.off - 6,
-                cur.data.len() + 6,
+                cur.record_at(),
+                cur.record_len(),
             ),
         }
     }
@@ -1283,7 +1311,12 @@ fn environment(
         if !path.is_empty() {
             e.thumbnail = zip.read(&path).ok().flatten();
             if e.thumbnail.is_none() {
-                skipped(diags, path.clone(), t.at - 6, t.len + 6);
+                skipped(
+                    diags,
+                    path.clone(),
+                    t.at.saturating_sub(6),
+                    t.len.saturating_add(6),
+                );
             }
             preview = path
                 .strip_prefix("environments/")
@@ -1318,7 +1351,12 @@ fn environment(
             Some((folder, bytes))
         });
     let Some((folder, bytes)) = found else {
-        skipped(diags, environment_entry(&name), r.off - 6, r.data.len() + 6);
+        skipped(
+            diags,
+            environment_entry(&name),
+            r.record_at(),
+            r.record_len(),
+        );
         return Ok((id, e));
     };
     // The candidates were only looked at; this one the environment names.
@@ -1330,17 +1368,15 @@ fn environment(
         skipped(
             diags,
             format!("environment.xml {what}"),
-            r.off - 6,
-            r.data.len() + 6,
+            r.record_at(),
+            r.record_len(),
         )
     };
-    let Some(i) = xml.find("<env:environment ") else {
+    let Some((_, tag)) = xml.split_once("<env:environment ") else {
         bad(diags, "without an environment");
         return Ok((id, e));
     };
-    let tag = &xml[i + "<env:environment ".len()..];
-    let tag = &tag[..crate::archive_read::tag_end(tag).unwrap_or(tag.len())];
-    for (k, v) in ordered_attrs(tag) {
+    for (k, v) in ordered_attrs(start_tag(tag)) {
         let flag = |diags: &mut Vec<Diagnostic>| match v.as_str() {
             "0" => false,
             "1" => true,
@@ -1387,12 +1423,12 @@ fn environment(
                 && entry.starts_with(&format!("environments/{folder}/")))
             {
                 // Not written, so the image is left out of the environment.
-                skipped(diags, entry, r.off - 6, r.data.len() + 6);
+                skipped(diags, entry, r.record_at(), r.record_len());
                 e.image = EnvironmentImage::default();
             } else {
                 match zip.read(&entry).ok().flatten() {
                     Some(b) => e.hdr = b,
-                    None => skipped(diags, entry, r.off - 6, r.data.len() + 6),
+                    None => skipped(diags, entry, r.record_at(), r.record_len()),
                 }
             }
         }
@@ -1427,7 +1463,7 @@ fn page_environments(
         if let Some(id) = pg.get(SCENE_ENV_ID) {
             match uint(Some(id)).and_then(|i| env_index.get(&i)) {
                 Some(i) => pe.environment = Some(*i),
-                None => skipped(diags, "page environment", id.off - 6, id.data.len() + 6),
+                None => skipped(diags, "page environment", id.record_at(), id.record_len()),
             }
         }
         let flag = |r: Option<Rec<'_>>| r.is_some_and(|r| r.data.first().is_some_and(|b| *b != 0));
@@ -1437,7 +1473,12 @@ fn page_environments(
                 pe.flag_b = flag(fl.get(SCENE_FLAG_B));
             }
             Ok(None) => {}
-            Err(_) => skipped(diags, "page environment flags", r.off - 6, r.data.len() + 6),
+            Err(_) => skipped(
+                diags,
+                "page environment flags",
+                r.record_at(),
+                r.record_len(),
+            ),
         }
         // A record out of step with the saved bit has no place in the
         // model.
@@ -1445,8 +1486,8 @@ fn page_environments(
             skipped(
                 diags,
                 "page environment flags out of step with the saved properties",
-                r.off - 6,
-                r.data.len() + 6,
+                r.record_at(),
+                r.record_len(),
             );
         }
         if pe != PageEnvironment::default() {
@@ -1469,13 +1510,13 @@ fn folder_ids(n: &Node<'_>, depth: usize, out: &mut Vec<Option<u32>>) {
         }
         let Ok(fnode) = Node::of(r) else { continue };
         out.push(entity_id(&fnode).ok());
-        folder_ids(&fnode, depth + 1, out);
+        folder_ids(&fnode, depth.saturating_add(1), out);
     }
 }
 
 fn f64_of(r: Option<Rec<'_>>) -> Option<f64> {
     let b = r?.data;
-    (b.len() == 8).then(|| f64::from_le_bytes(b.try_into().unwrap()))
+    <[u8; 8]>::try_from(b).ok().map(f64::from_le_bytes)
 }
 
 /// The scene records' layer folders, display names and times.
@@ -1510,15 +1551,20 @@ fn page_extras(top: &Node<'_>, f: &mut Features, diags: &mut Vec<Diagnostic>) {
                 skipped(
                     diags,
                     "page layer folder list",
-                    rec.off - 6,
-                    rec.data.len() + 6,
+                    rec.record_at(),
+                    rec.record_len(),
                 );
             }
             for id in hidden {
                 match folder_at.get(&id) {
                     Some(&i) => extra.hidden_layer_folders.push(i),
                     None if rec.budget.reserve(SKIPPED).is_err() => break,
-                    None => skipped(diags, "page layer folder", rec.off - 6, rec.data.len() + 6),
+                    None => skipped(
+                        diags,
+                        "page layer folder",
+                        rec.record_at(),
+                        rec.record_len(),
+                    ),
                 }
             }
         }
@@ -1562,7 +1608,8 @@ fn procedures(
         links
             .binary_search_by_key(&id, |l| l.0)
             .ok()
-            .map(|i| links[i].1)
+            .and_then(|i| links.get(i))
+            .map(|l| l.1)
     };
     if let Some(sec) = pool(top, 0x01F9, diags) {
         for lrec in sec.all(0x1770) {
@@ -1593,7 +1640,7 @@ fn procedures(
                 }
                 match procedure(rec, def, &mut results, links, diags) {
                     Some(p) => f.procedures.push(p),
-                    None => skipped(diags, "procedure", rec.off - 6, rec.data.len() + 6),
+                    None => skipped(diags, "procedure", rec.record_at(), rec.record_len()),
                 }
             }
         }
@@ -1609,7 +1656,7 @@ fn procedures(
         report_unknown(&reg, &[REGISTRY_ITEM], "procedure registry", diags);
         for item in reg.all(REGISTRY_ITEM) {
             let Ok(n) = Node::of(item) else {
-                skipped(diags, "procedure kind", item.off - 6, item.data.len() + 6);
+                skipped(diags, "procedure kind", item.record_at(), item.record_len());
                 continue;
             };
             report_unknown(
@@ -1657,13 +1704,17 @@ fn procedure(
     r.budget.reserve_of::<ProcedureResult>(placed.len()).ok()?;
     let mut out = Vec::new();
     for p in placed {
-        let Ok(i) = links.binary_search_by_key(&p.defref, |l| l.0) else {
+        let Some(&(_, placed_definition)) = links
+            .binary_search_by_key(&p.defref, |l| l.0)
+            .ok()
+            .and_then(|i| links.get(i))
+        else {
             skipped(diags, "procedure result definition", 0, 0);
             continue;
         };
         out.push(ProcedureResult {
             pid: p.pid,
-            definition: links[i].1,
+            definition: placed_definition,
             transform: p.transform,
             is_group: p.is_group,
             material: p.material,

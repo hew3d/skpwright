@@ -19,6 +19,16 @@ use crate::{ArchiveDocument, Crs, HatchPattern, LayerFolder, RawModel, RenderHat
 
 /// The check of a hatch pattern alone: its texture's path stays in the
 /// pattern's folder and is not that of the definition there.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn check_hatch_texture(h: &HatchPattern) -> Result<(), Error> {
     if let Some(t) = &h.texture {
         let p = t.path.trim_start_matches("./");
@@ -41,6 +51,16 @@ pub(crate) fn check_hatch_texture(h: &HatchPattern) -> Result<(), Error> {
 
 /// The check of `archive_build::validate`: every reference a feature makes
 /// names something the model holds.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
     let f = &model.features;
     let patterns = f.hatch_patterns.len();
@@ -102,7 +122,7 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
                     fo.name
                 )));
             }
-            folders_ok(&fo.folders, layers, depth + 1)?;
+            folders_ok(&fo.folders, layers, depth.saturating_add(1))?;
         }
         Ok(())
     }
@@ -130,9 +150,21 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
 }
 
 /// The references of the pages' extras, the snaps and the procedures.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn validate_pages_misc(model: &RawModel) -> Result<(), Error> {
     fn count(list: &[LayerFolder]) -> usize {
-        list.iter().map(|f| 1 + count(&f.folders)).sum()
+        list.iter()
+            .map(|f| count(&f.folders).saturating_add(1))
+            .sum()
     }
     let f = &model.features;
     let folders = count(&f.layer_folders);
@@ -204,7 +236,8 @@ fn validate_pages_misc(model: &RawModel) -> Result<(), Error> {
                 )));
             }
         }
-        if !p.results.is_empty() && model.definitions[p.definition].map_index.is_none() {
+        let held = model.definitions.get(p.definition);
+        if !p.results.is_empty() && held.and_then(|d| d.map_index).is_none() {
             return Err(Error::invalid_model(format!(
                 "definition {} has no map index to hold the result of its procedure",
                 p.definition
@@ -220,6 +253,16 @@ fn validate_pages_misc(model: &RawModel) -> Result<(), Error> {
 /// the folder gives the entry the relative form does. The reader and the
 /// writer both go by this; the writer refuses a whole name outside the
 /// folder.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn slot_entry(path: &str, folder: &str) -> String {
     if path.starts_with("materials/") {
         path.to_string()
@@ -232,6 +275,16 @@ pub(crate) fn slot_entry(path: &str, folder: &str) -> String {
 /// `folders`, that a slot of another material can share: a whole name under
 /// `materials/`, in the folder's own spelling, that does not climb and is not
 /// that material's XML. The reader and the writer both go by this.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn shared_slot(entry: &str, folders: &HashSet<String>) -> bool {
     entry
         .strip_prefix("materials/")
@@ -245,6 +298,16 @@ pub(crate) fn shared_slot(entry: &str, folders: &HashSet<String>) -> bool {
 }
 
 /// The first key that a list of attributes holds more than once.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn repeated_key(attrs: &[(String, String)]) -> Option<&str> {
     let mut seen = HashSet::new();
     attrs
@@ -254,6 +317,16 @@ fn repeated_key(attrs: &[(String, String)]) -> Option<&str> {
 }
 
 /// A path that stays inside the folder of the entry that names it.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn inside(path: &str) -> bool {
     let p = path.trim_start_matches("./");
     !(p.is_empty() || p.starts_with('/') || p.contains('\\') || p.split('/').any(|s| s == ".."))
@@ -268,6 +341,16 @@ pub(crate) fn inside(path: &str) -> bool {
 /// Another goes to the owner's folder, else to that of a material holding the
 /// same image under the same name, else to the slot's own. A path that was
 /// not read is left as it is.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> Cow<'a, RawModel> {
     if !carried.has_slot_owners() {
         return Cow::Borrowed(model);
@@ -302,10 +385,10 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> C
             if folder == own {
                 continue;
             }
-            let host = at_folder
-                .get(folder)
-                .copied()
-                .filter(|&i| material_name(&model.materials[i]) == owner);
+            let host = at_folder.get(folder).copied().filter(|&i| {
+                let m = model.materials.get(i);
+                m.is_some_and(|m| material_name(m) == owner)
+            });
             let place = (set, slot, *m, owner, member.to_string());
             match host {
                 None => moved.push(place),
@@ -375,40 +458,53 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> C
     let mut in_owners: HashMap<(&str, String), Search> = HashMap::new();
     let mut paths = Vec::with_capacity(moved.len());
     for (set, slot, m, owner, member) in moved {
-        let Some(t) = slots_of(&model.features.material_pbr[set].1)[slot] else {
+        let pbr = model.features.material_pbr.get(set);
+        let Some(t) = pbr.and_then(|p| slots_of(&p.1).get(slot).copied().flatten()) else {
             continue;
         };
-        let entry = |i: usize, member: &str| format!("materials/{}/{member}", folders[i]);
+        let entry = |i: usize, member: &str| {
+            let folder = folders.get(i)?;
+            Some(format!("materials/{folder}/{member}"))
+        };
         // The slot's own material first where it is the owner.
         let owners = named.get(owner).map_or(&[][..], |v| &v[..]);
         let to = owners
             .binary_search(&m)
             .ok()
-            .map(|_| (m, entry(m, &member)))
+            .and_then(|_| entry(m, &member))
+            .map(|e| (m, e))
             .filter(|(_, e)| claims.takes(e, &t.png))
             .or_else(|| {
                 in_owners
                     .entry((owner, member.clone()))
                     .or_default()
                     .first(&claims, &t.png, |k| {
-                        owners.get(k).map(|&i| entry(i, &member))
+                        owners.get(k).and_then(|&i| entry(i, &member))
                     })
-                    .map(|(k, e)| (owners[k], e))
+                    .and_then(|(k, e)| owners.get(k).map(|&i| (i, e)))
             })
             .or_else(|| claims.holder(&member, &t.png));
-        let (holder, path) = to.unwrap_or_else(|| {
-            let mut path = entry(m, &member);
-            let (stem, ext) = match member.rfind('.') {
-                Some(dot) => member.split_at(dot),
-                None => (member.as_str(), ""),
-            };
-            let mut n = 1u64;
-            while !claims.takes(&path, &t.png) {
-                path = entry(m, &format!("{stem}_{n}{ext}"));
-                n += 1;
+        let (holder, path) = match to {
+            Some(found) => found,
+            None => {
+                let Some(mut path) = entry(m, &member) else {
+                    continue;
+                };
+                let (stem, ext) = match member.rfind('.') {
+                    Some(dot) => member.split_at(dot),
+                    None => (member.as_str(), ""),
+                };
+                let mut n = 1u64;
+                while !claims.takes(&path, &t.png) {
+                    let Some(next) = entry(m, &format!("{stem}_{n}{ext}")) else {
+                        break;
+                    };
+                    path = next;
+                    n = n.saturating_add(1);
+                }
+                (m, path)
             }
-            (m, path)
-        });
+        };
         if !t.png.is_empty() {
             claims.add(holder, path.clone(), &t.png);
         }
@@ -417,7 +513,9 @@ pub(crate) fn follow_slot_paths<'a>(model: &'a RawModel, carried: &Carried) -> C
 
     let mut model = model.clone();
     for (set, slot, path) in paths {
-        let p = &mut model.features.material_pbr[set].1;
+        let Some((_, p)) = model.features.material_pbr.get_mut(set) else {
+            continue;
+        };
         let slots = [
             &mut p.metallic,
             &mut p.roughness,
@@ -442,6 +540,16 @@ struct Claims<'a> {
 }
 
 impl<'a> Claims<'a> {
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn add(&mut self, material: usize, entry: String, bytes: &'a [u8]) {
         let Some((_, member)) = member_of(&entry) else {
             return;
@@ -462,6 +570,16 @@ impl<'a> Claims<'a> {
     }
 
     /// Whether `bytes` can be written at `entry`.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn takes(&self, entry: &str, bytes: &[u8]) -> bool {
         self.entries
             .get(&entry.to_ascii_lowercase())
@@ -470,6 +588,16 @@ impl<'a> Claims<'a> {
 
     /// A material holding `bytes` under the member name `member`, and its
     /// entry.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn holder(&self, member: &str, bytes: &[u8]) -> Option<(usize, String)> {
         if bytes.is_empty() {
             return None;
@@ -491,6 +619,16 @@ struct Search<'a> {
 
 impl<'a> Search<'a> {
     /// The first place of the sequence `at` whose entry takes `bytes`.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn first(
         &mut self,
         claims: &Claims<'a>,
@@ -506,7 +644,7 @@ impl<'a> Search<'a> {
                 return Some((self.next, entry));
             };
             let place = self.next;
-            self.next += 1;
+            self.next = self.next.saturating_add(1);
             if *name == entry {
                 self.held.entry(held).or_insert(place);
                 if *held == bytes {
@@ -518,14 +656,44 @@ impl<'a> Search<'a> {
 }
 
 /// The folder and member of a whole entry name under `materials/`.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn member_of(entry: &str) -> Option<(&str, &str)> {
     entry.strip_prefix("materials/")?.split_once('/')
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn slots_of(p: &crate::PbrMaterial) -> [Option<&crate::PbrTexture>; 4] {
     [&p.metallic, &p.roughness, &p.normal, &p.occlusion].map(Option::as_ref)
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn material_name(m: &crate::Material) -> &str {
     let (crate::Material::Solid { name, .. } | crate::Material::Textured { name, .. }) = m;
     name
@@ -571,6 +739,16 @@ pub(crate) fn validate_slot_previews(model: &RawModel, carried: &Carried) -> Res
 }
 
 /// The check of an environment alone, written to `folder`.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn check_environment(e: &crate::Environment, folder: &str) -> Result<(), Error> {
     // The name is written to the XML and to the record; a character
     // the XML cannot carry would leave the environment unfound on read.
@@ -643,6 +821,16 @@ pub(crate) fn check_environment(e: &crate::Environment, folder: &str) -> Result<
     Ok(())
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn validate_pbr_environments(model: &RawModel) -> Result<(), Error> {
     let f = &model.features;
     let mut seen = HashSet::new();
@@ -685,7 +873,11 @@ fn validate_pbr_environments(model: &RawModel) -> Result<(), Error> {
                 "material {m} has more than one set of physically based properties"
             )));
         }
-        let folder = &folders[*m];
+        let Some(folder) = folders.get(*m) else {
+            return Err(Error::invalid_model(format!(
+                "physically based properties name material {m}"
+            )));
+        };
         let own = format!("materials/{folder}/");
         for t in [&p.metallic, &p.roughness, &p.normal, &p.occlusion]
             .into_iter()
@@ -828,6 +1020,16 @@ fn validate_pbr_environments(model: &RawModel) -> Result<(), Error> {
 }
 
 /// Whether `k` can be written as an attribute name.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn is_xml_name(k: &str) -> bool {
     let mut c = k.chars();
     c.next()

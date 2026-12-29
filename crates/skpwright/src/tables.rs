@@ -6,6 +6,17 @@
 //! handle's number is the position. A call that changes a raw list changes
 //! its table with it.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 
 use crate::handles::Container;
@@ -25,7 +36,7 @@ pub(crate) struct Table {
 impl Table {
     /// The table of a list of `len` entries none of which was removed.
     pub(crate) fn new(len: usize) -> Table {
-        let len = len as u32;
+        let len = number(len);
         Table {
             ids: (0..len).collect(),
             at: (1..=len).collect(),
@@ -53,7 +64,7 @@ impl Table {
 
     /// An entry was put at `position` (at most `len`): its new handle.
     pub(crate) fn insert(&mut self, position: usize) -> u32 {
-        let id = self.at.len() as u32;
+        let id = number(self.at.len());
         self.ids.insert(position, id);
         self.at.push(0);
         self.renumber(position);
@@ -63,19 +74,19 @@ impl Table {
     /// The entry at `position` was removed.
     pub(crate) fn remove(&mut self, position: usize) {
         let id = self.ids.remove(position);
-        self.at[id as usize] = 0;
+        set(&mut self.at, id, 0);
         self.renumber(position);
     }
 
     /// The entries for whose position `keep` is false were removed, all at
     /// once and in one pass.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(usize) -> bool) {
-        let (mut position, at) = (0, &mut self.at);
+        let (mut position, at) = (0usize, &mut self.at);
         self.ids.retain(|&id| {
             let kept = keep(position);
-            position += 1;
+            position = position.saturating_add(1);
             if !kept {
-                at[id as usize] = 0;
+                set(at, id, 0);
             }
             kept
         });
@@ -92,19 +103,37 @@ impl Table {
 
     /// Entries changed places: the one now at `places[k]` was at `from[k]`.
     /// Each keeps its handle.
+    // bound: `from` and `places` are positions of the list.
+    #[allow(clippy::indexing_slicing)]
     pub(crate) fn rearrange(&mut self, places: &[usize], from: &[usize]) {
         let ids: Vec<u32> = from.iter().map(|&at| self.ids[at]).collect();
         for (&place, id) in places.iter().zip(ids) {
             self.ids[place] = id;
-            self.at[id as usize] = place as u32 + 1;
+            set(&mut self.at, id, number(place).saturating_add(1));
         }
     }
 
     fn renumber(&mut self, from: usize) {
         for (position, &id) in self.ids.iter().enumerate().skip(from) {
-            self.at[id as usize] = position as u32 + 1;
+            set(&mut self.at, id, number(position).saturating_add(1));
         }
     }
+}
+
+/// A position or a length of a list as a handle number.
+// bound: a practical limit, not one the code enforces: a list of a model
+// with 2^32 entries would need tens of gigabytes.
+#[allow(clippy::cast_possible_truncation)]
+fn number(n: usize) -> u32 {
+    n as u32
+}
+
+/// Set the entry of a handle in [`Table::at`].
+// bound: every handle of a table was issued by it, so is below the length
+// of `at`.
+#[allow(clippy::indexing_slicing)]
+fn set(at: &mut [u32], id: u32, n: u32) {
+    at[id as usize] = n;
 }
 
 /// The kinds of list a container holds whose entries never leave it.
@@ -129,7 +158,7 @@ impl Elements {
         let table = self.0.get(&(within, kind));
         table
             .and_then(|t| t.id(position))
-            .unwrap_or(position as u32)
+            .unwrap_or_else(|| number(position))
     }
 
     /// The position of handle number `n` in a list of `len` entries.
@@ -151,7 +180,7 @@ impl Elements {
     pub(crate) fn push(&mut self, within: Container, kind: Elem, len: usize) -> u32 {
         match self.0.get_mut(&(within, kind)) {
             Some(table) => table.insert(table.len()),
-            None => len as u32,
+            None => number(len),
         }
     }
 
@@ -180,6 +209,9 @@ pub(crate) struct RunStarts {
 }
 
 impl RunStarts {
+    // bound: a Fenwick walk stays from 1 to the length of the tree, and the
+    // sums are of placements the model holds.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     pub(crate) fn new(counts: impl IntoIterator<Item = usize>) -> RunStarts {
         let mut tree: Vec<usize> = counts.into_iter().collect();
         for i in 1..=tree.len() {
@@ -193,6 +225,9 @@ impl RunStarts {
 
     /// The number of placements in the runs before `run`, which may be the
     /// number of runs.
+    // bound: a Fenwick walk stays from 1 to the length of the tree, and the
+    // sums are of placements the model holds.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     fn before(&self, run: usize) -> usize {
         let (mut i, mut sum) = (run, 0);
         while i > 0 {
@@ -214,6 +249,9 @@ impl RunStarts {
     }
 
     /// A placement was added to the run at `run`.
+    // bound: a Fenwick walk stays from 1 to the length of the tree, and the
+    // sums are of placements the model holds.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     pub(crate) fn add_one(&mut self, run: usize) {
         let mut i = run + 1;
         while i <= self.tree.len() {
@@ -223,6 +261,9 @@ impl RunStarts {
     }
 
     /// A placement was removed from the run at `run`.
+    // bound: a Fenwick walk stays from 1 to the length of the tree, and the
+    // sums are of placements the model holds.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     pub(crate) fn remove_one(&mut self, run: usize) {
         let mut i = run + 1;
         while i <= self.tree.len() {
@@ -232,6 +273,9 @@ impl RunStarts {
     }
 
     /// An empty run was added at the end.
+    // bound: a Fenwick walk stays from 1 to the length of the tree, and the
+    // sums are of placements the model holds.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     pub(crate) fn push_empty(&mut self) {
         let i = self.tree.len() + 1;
         let sum = self.before(i - 1) - self.before(i & (i - 1));
@@ -240,6 +284,9 @@ impl RunStarts {
 
     /// The last run that starts at or before the place `at`: the empty ones
     /// share their start with the next. There is at least one run.
+    // bound: a Fenwick walk stays from 1 to the length of the tree, and the
+    // sums are of placements the model holds.
+    #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
     pub(crate) fn run_at(&self, at: usize) -> usize {
         let (mut run, mut left) = (0, at);
         let mut step = self.tree.len().checked_ilog2().map_or(0, |b| 1 << b);
@@ -419,8 +466,8 @@ impl Tables {
         }
         self.definition_runs = vec![None; self.definitions.at.len()];
         self.run_owner = vec![None; m.geometry.len()];
-        if let Some(r) = self.root_run {
-            self.run_owner[r] = Some(Entities::Root);
+        if let Some(owner) = self.root_run.and_then(|r| self.run_owner.get_mut(r)) {
+            *owner = Some(Entities::Root);
         }
         let mapped = m.definitions.iter().enumerate();
         let mapped = mapped.filter_map(|(k, d)| Some((d.map_index?, k)));
@@ -432,10 +479,13 @@ impl Tables {
             let (Some(id), Some(&r)) = (self.definitions.id(position), first_run.get(&key)) else {
                 continue;
             };
-            let run = &mut self.definition_runs[id as usize];
-            if run.is_none() && self.run_owner[r].is_none() {
+            let run = self.definition_runs.get_mut(id as usize);
+            let (Some(run), Some(owner)) = (run, self.run_owner.get_mut(r)) else {
+                continue;
+            };
+            if run.is_none() && owner.is_none() {
                 *run = Some(r);
-                self.run_owner[r] = Some(Entities::Definition(DefinitionId(id)));
+                *owner = Some(Entities::Definition(DefinitionId(id)));
             }
         }
     }
@@ -446,7 +496,9 @@ impl Tables {
         let run = self.run_owner.len();
         self.run_owner.push(Some(Entities::Definition(id)));
         self.definition_runs.resize(self.definitions.at.len(), None);
-        self.definition_runs[id.0 as usize] = Some(run);
+        if let Some(own) = self.definition_runs.get_mut(id.0 as usize) {
+            *own = Some(run);
+        }
     }
 
     /// Join each row of `instances` to its placement, once, as the model is
@@ -470,8 +522,9 @@ impl Tables {
                     let p = placed.get(row)?;
                     (instance.slot.is_none() || p.slot.is_none()).then_some(row)
                 });
-            if let Some(j) = position.filter(|&j| placed[j].pid == instance.pid) {
-                rows[j].get_or_insert(row);
+            let agrees = |&j: &usize| placed.get(j).is_some_and(|p| p.pid == instance.pid);
+            if let Some(joined) = position.filter(agrees).and_then(|j| rows.get_mut(j)) {
+                joined.get_or_insert(row);
             }
         }
         let ordered = rows.iter().enumerate().all(|(j, &row)| row == Some(j));
@@ -481,7 +534,7 @@ impl Tables {
     /// The position in `RawModel::instances` of the row joined to the
     /// placement at `position` of the run at `run`.
     pub(crate) fn row(&self, run: usize, position: usize) -> Option<usize> {
-        let at = self.run_first.get(run)? + position;
+        let at = self.run_first.get(run)?.checked_add(position)?;
         match &self.rows {
             None => Some(at),
             Some(rows) => *rows.get(at)?,
@@ -492,7 +545,11 @@ impl Tables {
     /// holds it.
     pub(crate) fn instance_at(&self, run: usize, position: usize) -> InstanceId {
         let first = self.run_first.get(run).unwrap_or(0);
-        InstanceId(self.instances.id(first + position).unwrap_or(u32::MAX))
+        InstanceId(
+            self.instances
+                .id(first.saturating_add(position))
+                .unwrap_or(u32::MAX),
+        )
     }
 
     /// Where the placement of a handle is: its run, its position in it and
@@ -518,7 +575,7 @@ impl Tables {
     /// the run, if one does.
     fn held(&self, starts: &RunStarts, at: usize) -> Option<(usize, usize, Entities)> {
         let run = starts.run_at(at);
-        Some((run, at - starts.first(run), self.owner(run)?))
+        Some((run, at.checked_sub(starts.first(run))?, self.owner(run)?))
     }
 
     /// The container that owns the run at `run`.

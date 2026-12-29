@@ -165,6 +165,16 @@ fn rgba(tag: u16, c: [u8; 4]) -> Record {
 /// those of the layers' color materials, each in list order. A folder held
 /// from the read is written as read, and all of these are taken in `taken`
 /// before a derived one is given out.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn document_folders(
     materials: &[Material],
     layers: &[crate::Layer],
@@ -205,6 +215,16 @@ pub(crate) fn document_folders(
 }
 
 /// Whether a file name ends in an extension.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn extension(file: &str) -> Option<&str> {
     let (stem, ext) = file.rsplit_once('.')?;
     (!stem.is_empty() && !ext.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
@@ -228,6 +248,16 @@ fn gif_entry_name(name: String) -> String {
 /// one at `index` and `folder` its folder. A name without an extension takes
 /// that of the image's file name as read, else the one its format implies.
 /// A GIF's ends in `.jpg`. It is never that of the folder's `material.xml`.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn texture_file_name(
     carried: &Carried,
     index: usize,
@@ -375,6 +405,16 @@ struct Held {
 
 impl Held {
     /// A dictionary that nothing is carried for.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn new(dictionary: crate::Dictionary) -> Held {
         Held {
             dictionary,
@@ -948,12 +988,32 @@ const LAYER_FOLDER_CUT: usize = 60;
 
 /// The archive folder of a material that holds none: the sanitized name,
 /// cut, and numbered `_1`, `_2` on a collision.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn folder_name(name: &str, taken: &mut impl Taken) -> String {
     let base = sanitized(name).chars().take(MATERIAL_FOLDER_CUT).collect();
     distinct(base, "_", taken)
 }
 
 /// The same for the color material of the layer `name`.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn layer_folder_name(name: &str, taken: &mut impl Taken) -> String {
     let base = sanitized(&format!("Layer_{name}"));
     distinct(base.chars().take(LAYER_FOLDER_CUT).collect(), "_", taken)
@@ -962,6 +1022,16 @@ fn layer_folder_name(name: &str, taken: &mut impl Taken) -> String {
 /// The archive folder or file stem of any other named thing (styles, hatch
 /// patterns, environments and the like): the sanitized name, numbered `1`,
 /// `2` on a collision.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn entry_name(name: &str, taken: &mut impl Taken) -> String {
     distinct(sanitized(name), "", taken)
 }
@@ -969,6 +1039,16 @@ pub(crate) fn entry_name(name: &str, taken: &mut impl Taken) -> String {
 /// A name as an archive path component, as SketchUp derives it from a
 /// material name: path separators and the characters Windows forbids become
 /// `_`, and so do the two dot names.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn sanitized(name: &str) -> String {
     let base: String = name
         .chars()
@@ -988,6 +1068,16 @@ fn sanitized(name: &str) -> String {
 /// `base`, or `base` with `separator` and the least number that makes it a
 /// name not taken. Names are compared without case, since SketchUp extracts
 /// entries onto file systems that may fold it.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn distinct(base: String, separator: &str, taken: &mut impl Taken) -> String {
     if taken.take(base.to_lowercase()) {
         return base;
@@ -995,7 +1085,7 @@ fn distinct(base: String, separator: &str, taken: &mut impl Taken) -> String {
     let mut n = taken.first_untried(&base);
     loop {
         let candidate = format!("{base}{separator}{n}");
-        n += 1;
+        n = n.saturating_add(1);
         if taken.take(candidate.to_lowercase()) {
             taken.tried_below(&base, n);
             return candidate;
@@ -1018,6 +1108,16 @@ pub(crate) trait Taken {
 }
 
 impl Taken for HashSet<String> {
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn take(&mut self, name: String) -> bool {
         self.insert(name)
     }
@@ -1033,10 +1133,30 @@ pub(crate) struct FolderNames {
 }
 
 impl Taken for FolderNames {
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn take(&mut self, name: String) -> bool {
         self.names.insert(name)
     }
 
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn first_untried(&self, base: &str) -> u64 {
         self.suffixes
             .get(&base.to_lowercase())
@@ -1044,6 +1164,16 @@ impl Taken for FolderNames {
             .unwrap_or(1)
     }
 
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn tried_below(&mut self, base: &str, n: u64) {
         self.suffixes.insert(base.to_lowercase(), n);
     }
@@ -1060,22 +1190,52 @@ impl FolderNames {
 struct Peek<'a>(&'a FolderNames);
 
 impl Taken for Peek<'_> {
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn take(&mut self, name: String) -> bool {
         !self.0.names.contains(&name)
     }
 
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     fn first_untried(&self, base: &str) -> u64 {
         self.0.first_untried(base)
     }
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn guid_bytes(hex: &str) -> Option<[u8; 16]> {
     if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; 16];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    for (b, pair) in out.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        *b = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
     }
     Some(out)
 }
@@ -2180,12 +2340,22 @@ fn container(
 }
 
 /// The reference a placement of definition `index` names it by.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn defref_of(model: &RawModel, index: usize) -> Option<u32> {
     model
         .definitions
         .get(index)?
         .map_index
-        .map(|m| m as u32)
+        .and_then(|m| u32::try_from(m).ok())
         .or_else(|| {
             model
                 .definition_links
@@ -2197,6 +2367,16 @@ fn defref_of(model: &RawModel, index: usize) -> Option<u32> {
 
 /// The first run and the first definition of each map index. Both
 /// skip a run without a definition and a definition without a map index.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn map_indexes(model: &RawModel) -> (HashMap<usize, usize>, HashMap<usize, usize>) {
     let mut runs = HashMap::new();
     for (i, r) in model.geometry.iter().enumerate() {
@@ -2238,17 +2418,38 @@ fn procedures_of_maps(model: &RawModel) -> HashMap<usize, usize> {
 }
 
 /// The run a placement's definition ref names.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn run_of_ref(model: &RawModel, run_of_map: &HashMap<usize, usize>, defref: u32) -> Option<usize> {
     let i = model
         .definition_links
         .binary_search_by_key(&defref, |l| l.0)
         .ok()?;
-    let map_index = model.definitions[model.definition_links[i].1].map_index?;
+    let link = model.definition_links.get(i)?;
+    let map_index = model.definitions.get(link.1)?.map_index?;
     run_of_map.get(&map_index).copied()
 }
 
 /// The runs of the definitions placed from the root, directly or
 /// through other placements (§16.4 `0x139f` bit 0).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn live_runs(model: &RawModel, run_of_map: &HashMap<usize, usize>) -> HashSet<usize> {
     let mut live = HashSet::new();
     let mut stack: Vec<usize> = model
@@ -2268,7 +2469,9 @@ fn live_runs(model: &RawModel, run_of_map: &HashMap<usize, usize>) -> HashSet<us
         }
     }
     while let Some(ri) = stack.pop() {
-        let run = &model.geometry[ri];
+        let Some(run) = model.geometry.get(ri) else {
+            continue;
+        };
         // The placements in the wrapper of a procedure's result count.
         let results = (run.def_index.and_then(|m| procedures.get(&m)))
             .into_iter()
@@ -2383,11 +2586,31 @@ fn unknown_images(model: &RawModel, carried: &crate::Carried) -> usize {
 /// how many entities of each kind it has, and everything [`bounds_in`] and
 /// [`run_bounds`] measure. A container whose print is that of the model as
 /// read keeps the values read.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn container_prints(model: &RawModel) -> Vec<u64> {
     container_prints_with(model, &model.features.snaps)
 }
 
 /// [`container_prints`] of `model` holding the snaps `held`.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn container_prints_with(model: &RawModel, held: &[crate::Snap]) -> Vec<u64> {
     let (run_of_map, def_of_map) = map_indexes(model);
     let live = live_runs(model, &run_of_map);
@@ -2396,7 +2619,8 @@ fn container_prints_with(model: &RawModel, held: &[crate::Snap]) -> Vec<u64> {
     let by_definition = |list: &[crate::Snap]| {
         let mut count: HashMap<Option<usize>, usize> = HashMap::new();
         for s in list {
-            *count.entry(s.definition).or_default() += 1;
+            let n: &mut usize = count.entry(s.definition).or_default();
+            *n = n.saturating_add(1);
         }
         count
     };
@@ -2437,6 +2661,16 @@ fn container_prints_with(model: &RawModel, held: &[crate::Snap]) -> Vec<u64> {
 /// or a depth past 64 counts nothing. The box is memoized in another order,
 /// so where a definition places itself, or nests past 64, an edit can leave
 /// a box as read (a known limit).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn geometry_print(
     model: &RawModel,
     ri: usize,
@@ -2452,14 +2686,17 @@ fn geometry_print(
         return 0;
     }
     cache.insert(ri, 0);
-    let run = &model.geometry[ri];
+    let Some(run) = model.geometry.get(ri) else {
+        return 0;
+    };
     let d = run.def_index;
     let children: Vec<([f64; 13], u64)> = (run.placed.iter())
         .map(|p| (p.defref, p.transform))
         .chain(run.images.iter().map(|i| (i.defref, i.transform)))
         .map(|(defref, t)| {
-            let child = run_of_ref(model, run_of_map, defref)
-                .map(|c| geometry_print(model, c, run_of_map, beside, cache, depth + 1));
+            let child = run_of_ref(model, run_of_map, defref).map(|c| {
+                geometry_print(model, c, run_of_map, beside, cache, depth.saturating_add(1))
+            });
             (t, child.unwrap_or(0))
         })
         .collect();
@@ -2469,14 +2706,14 @@ fn geometry_print(
     let arcs: Vec<_> = run.curves.iter().map(|c| c.arc.as_ref()).collect();
     let points: Vec<_> = (run.polylines.iter().flat_map(|p| p.points_in()))
         .chain(run.guide_points.iter().map(|g| g.point_in()))
-        .chain((beside.guides(d).iter()).map(|&i| model.guides[i].point_in()))
+        .chain((beside.guides(d).iter()).filter_map(|&i| model.guides.get(i).map(|g| g.point_in())))
         .collect();
     let radials: Vec<_> = (beside.radials(d).iter())
-        .map(|&i| &model.radial_dimensions[i])
+        .filter_map(|&i| model.radial_dimensions.get(i))
         .map(|d| (d.edge, d.leader))
         .collect();
     let dimensions: Vec<_> = (beside.dimensions(d).iter())
-        .map(|&i| &model.dimensions[i])
+        .filter_map(|&i| model.dimensions.get(i))
         .map(|d| {
             (
                 &d.start,
@@ -2489,7 +2726,7 @@ fn geometry_print(
         })
         .collect();
     let pushpins: Vec<_> = (beside.texts(d).iter())
-        .map(|&i| &model.texts[i])
+        .filter_map(|&i| model.texts.get(i))
         .filter(|x| x.leader == crate::Leader::Pushpin)
         .map(|x| (&x.anchor, x.leader_offset_in()))
         .collect();
@@ -3210,6 +3447,16 @@ fn unheld_notes(model: &RawModel) -> Vec<Note> {
 /// [`Model::validate`](crate::Model::validate): a dictionary the writers
 /// write holds no value with arrays nested past [`MAX_ARRAYS`]. What copies
 /// or writes a value afterwards recurses over it, to that depth at most.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn check_arrays(model: &RawModel) -> Result<(), Error> {
     // Each dictionary and its level below those of the owner; what lies past
     // the nesting limit is cut unseen.
@@ -3227,7 +3474,7 @@ pub(crate) fn check_arrays(model: &RawModel) -> Result<(), Error> {
                 }
             }
             if level < MAX_NESTING {
-                open.extend(d.children.iter().map(|c| (c, level + 1)));
+                open.extend(d.children.iter().map(|c| (c, level.saturating_add(1))));
             }
         }
     }
@@ -3254,6 +3501,16 @@ pub(crate) fn check_arrays(model: &RawModel) -> Result<(), Error> {
 /// file's, so a file written from it would not be the model. A file of
 /// releases 3 to 8 or 2013 to 2016 has no other reader and is written as
 /// read.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
     crate::archive_build_features::validate(model)?;
     let bad = |msg: String| {
@@ -3340,8 +3597,7 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
                         ));
                     }
                 }
-                for k in 0..ring.len() {
-                    let (a, b) = (ring[k], ring[(k + 1) % ring.len()]);
+                for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
                     if !ends.contains(&(a.min(b), a.max(b))) {
                         // The uses read for it are written in its place, or
                         // the face is left out.

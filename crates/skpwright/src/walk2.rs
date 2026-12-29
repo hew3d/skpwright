@@ -27,6 +27,17 @@
 //!
 //! Port of `tools/contwalk.py` (frozen reference; zero desyncs on house.skp).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::budget::Budget;
 use crate::carchive::{CArchive, Child, Slot, Stall, OVER_LIMIT};
 use crate::entity::Entity;
@@ -121,11 +132,15 @@ pub fn walk(d: &[u8], budget: &Budget) -> Result<Continuous, WalkFail> {
             detail: "no room for the layer-list count".into(),
         });
     }
-    let layer_count = u32le(d, decl - 4) as usize;
+    let layer_count = u32le(d, decl.saturating_sub(4)).ok_or_else(|| WalkFail {
+        stage: "anchor",
+        at: decl,
+        detail: "no room for the layer-list count".into(),
+    })? as usize;
     if !(1..=4096).contains(&layer_count) {
         return Err(WalkFail {
             stage: "anchor",
-            at: decl - 4,
+            at: decl.saturating_sub(4),
             detail: format!("implausible layer count {layer_count}"),
         });
     }
@@ -166,7 +181,9 @@ pub fn walk(d: &[u8], budget: &Budget) -> Result<Continuous, WalkFail> {
         .map_err(|s| WalkFail::from_stall("layer-list", s))?;
     for _ in 0..layer_count {
         match ar.read_object() {
-            Ok(Child::Obj(i)) if matches!(&ar.map[i], Slot::Object(Entity::Layer { .. })) => {
+            Ok(Child::Obj(i))
+                if matches!(ar.map.get(i), Some(Slot::Object(Entity::Layer { .. }))) =>
+            {
                 layer_slots.push(i);
             }
             Ok(_) => {
@@ -220,7 +237,10 @@ pub fn walk(d: &[u8], budget: &Budget) -> Result<Continuous, WalkFail> {
         let start = ar.pos;
         match ar.read_object() {
             Ok(Child::Obj(i))
-                if matches!(&ar.map[i], Slot::Object(Entity::ComponentDef { .. })) =>
+                if matches!(
+                    ar.map.get(i),
+                    Some(Slot::Object(Entity::ComponentDef { .. }))
+                ) =>
             {
                 let span = DefSpan {
                     slot: i,
@@ -253,7 +273,10 @@ pub fn walk(d: &[u8], budget: &Budget) -> Result<Continuous, WalkFail> {
         let start = ar.pos;
         match ar.read_object() {
             Ok(Child::Obj(i))
-                if matches!(&ar.map[i], Slot::Object(Entity::ComponentDef { .. })) =>
+                if matches!(
+                    ar.map.get(i),
+                    Some(Slot::Object(Entity::ComponentDef { .. }))
+                ) =>
             {
                 ar.grow::<DefSpan>(1)
                     .map_err(|s| WalkFail::from_stall("trailing-defs", s))?;
@@ -305,7 +328,8 @@ pub fn walk(d: &[u8], budget: &Budget) -> Result<Continuous, WalkFail> {
             at: ar.pos,
             detail: format!(
                 "root list does not end at the root tail: {:02x?}",
-                &d[ar.pos.min(d.len())..(ar.pos + 17).min(d.len())]
+                d.get(ar.pos.min(d.len())..ar.pos.saturating_add(17).min(d.len()))
+                    .unwrap_or_default()
             ),
         });
     }
@@ -372,19 +396,34 @@ fn calibrate(
     };
     // Multi-layer: 2nd layer's class-ref names the CLayer class slot.
     if (w & 0x8000) != 0 && w != 0xFFFF {
-        return Ok((w & 0x7FFF) as usize - 1);
+        return ((w & 0x7FFF) as usize)
+            .checked_sub(1)
+            .ok_or_else(|| WalkFail {
+                stage: "calibration",
+                at: ar.pos,
+                detail: "class-ref names no layer class slot".into(),
+            });
     }
     // Single-layer: the def-list header's default-layer object pointer.
     let ptr = if w == 0x7FFF {
-        u16le(d, ar.pos + 2)
-            .zip(u16le(d, ar.pos + 4))
-            .map(|(lo, hi)| (hi as usize) << 16 | lo as usize)
-            .unwrap_or(0)
+        match (
+            u16le(d, ar.pos.saturating_add(2)),
+            u16le(d, ar.pos.saturating_add(4)),
+        ) {
+            (Some(lo), Some(hi)) => (usize::from(hi) << 16) | usize::from(lo),
+            _ => {
+                return Err(WalkFail {
+                    stage: "calibration",
+                    at: ar.pos,
+                    detail: "stream ends in the default-layer pointer".into(),
+                })
+            }
+        }
     } else {
         w as usize
     };
     if (3..=1_000_000).contains(&ptr) {
-        return Ok(ptr - 2);
+        return Ok(ptr.saturating_sub(2));
     }
     Err(WalkFail {
         stage: "calibration",
@@ -405,24 +444,28 @@ pub fn resolve_range(map: &[Slot], lo: usize, hi: usize) -> (usize, usize) {
     // A list that names an earlier definition again gives the one before it
     // a range that ends before it starts.
     let hi = hi.min(map.len());
-    for slot in &map[lo.min(hi)..hi] {
+    // `hi` is clamped to the map's length, so the range is always there.
+    let Some(range) = map.get(lo.min(hi)..hi) else {
+        return (sat, con);
+    };
+    for slot in range {
         match slot {
             Slot::Object(Entity::Edge { v0, v1, .. }) => {
                 for c in [v0, v1] {
                     if let Child::Ref(r) = c {
-                        con += 1;
-                        sat += usize::from(is(*r, "CVertex"));
+                        con = con.saturating_add(1);
+                        sat = sat.saturating_add(usize::from(is(*r, "CVertex")));
                     }
                 }
             }
             Slot::Object(Entity::EdgeUse { edge, parent, .. }) => {
                 if let Child::Ref(r) = edge {
-                    con += 1;
-                    sat += usize::from(is(*r, "CEdge"));
+                    con = con.saturating_add(1);
+                    sat = sat.saturating_add(usize::from(is(*r, "CEdge")));
                 }
                 if let Child::Ref(r) = parent {
-                    con += 1;
-                    sat += usize::from(is(*r, "CLoop"));
+                    con = con.saturating_add(1);
+                    sat = sat.saturating_add(usize::from(is(*r, "CLoop")));
                 }
             }
             _ => {}
@@ -440,24 +483,23 @@ pub fn resolve_range(map: &[Slot], lo: usize, hi: usize) -> (usize, usize) {
 /// stays placed but off); a third-party house stores 1 and, as the first
 /// pointer, a new `CRelationship` object (preamble + three pointers).
 fn is_root_tail(d: &[u8], at: usize) -> bool {
-    let Some(n) = d
-        .get(at..at + 4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-    else {
+    let Some(n) = bytes_at::<4>(d, at).map(u32::from_le_bytes) else {
         return false;
     };
     if n > 1 {
         return false;
     }
-    let Some(a) = pointer_end(d, at + 4, true) else {
+    let Some(a) = pointer_end(d, at.saturating_add(4), true) else {
         return false;
     };
     let Some(b) = pointer_end(d, a, false) else {
         return false;
     };
-    match d.get(b..b + 9) {
-        Some(t) => t[0] == 0 && t[5] == 0 && t[6..9] == [0xff, 0xfe, 0xff],
-        None => false,
+    match d.get(b..b.saturating_add(9)) {
+        Some(&[t0, _, _, _, _, t5, t6, t7, t8]) => {
+            t0 == 0 && t5 == 0 && [t6, t7, t8] == [0xff, 0xfe, 0xff]
+        }
+        _ => false,
     }
 }
 
@@ -465,12 +507,11 @@ fn is_root_tail(d: &[u8], at: usize) -> bool {
 /// root list's active section plane. `None` for a null pointer, an inline
 /// new object, or a tail that does not parse.
 fn root_tail_back_ref(d: &[u8], at: usize) -> Option<usize> {
-    let tag = u16le(d, at + 4)?;
+    let tag = u16le(d, at.saturating_add(4))?;
     match tag {
         0 | 0xFFFF => None,
         0x7FFF => {
-            let v = d.get(at + 6..at + 10)?;
-            let v = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
+            let v = u32::from_le_bytes(bytes_at::<4>(d, at.saturating_add(6))?);
             (v & 0x8000_0000 == 0).then_some(v as usize)
         }
         t if t & 0x8000 != 0 => None,
@@ -486,28 +527,28 @@ fn root_tail_back_ref(d: &[u8], at: usize) -> Option<usize> {
 fn pointer_end(d: &[u8], at: usize, allow_new: bool) -> Option<usize> {
     let tag = u16le(d, at)?;
     let (new, body) = match tag {
-        0 => return Some(at + 2),
+        0 => return Some(at.saturating_add(2)),
         0xFFFF => {
-            let len = u16le(d, at + 4)? as usize;
-            if d.get(at + 6..at + 6 + len)? != b"CRelationship" {
+            let len = u16le(d, at.saturating_add(4))? as usize;
+            let name_at = at.saturating_add(6);
+            if d.get(name_at..name_at.saturating_add(len))? != b"CRelationship" {
                 return None;
             }
-            (true, at + 6 + len)
+            (true, name_at.saturating_add(len))
         }
         0x7FFF => {
-            let v = d.get(at + 2..at + 6)?;
-            let v = u32::from_le_bytes([v[0], v[1], v[2], v[3]]);
-            (v & 0x8000_0000 != 0, at + 6)
+            let v = u32::from_le_bytes(bytes_at::<4>(d, at.saturating_add(2))?);
+            (v & 0x8000_0000 != 0, at.saturating_add(6))
         }
-        t => (t & 0x8000 != 0, at + 2),
+        t => (t & 0x8000 != 0, at.saturating_add(2)),
     };
     if !new {
         return Some(body);
     }
-    if !allow_new || d.get(body..body + 3)? != [0, 0, 0] {
+    if !allow_new || d.get(body..body.saturating_add(3))? != [0, 0, 0] {
         return None;
     }
-    let mut p = body + 3;
+    let mut p = body.saturating_add(3);
     for _ in 0..3 {
         p = pointer_end(d, p, false)?;
     }
@@ -518,13 +559,17 @@ fn find(d: &[u8], needle: &[u8]) -> Option<usize> {
     d.windows(needle.len()).position(|w| w == needle)
 }
 
-fn u16le(d: &[u8], off: usize) -> Option<u16> {
-    d.get(off..off + 2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+/// The `N` bytes at `off`, or none where the slice ends first.
+fn bytes_at<const N: usize>(d: &[u8], off: usize) -> Option<[u8; N]> {
+    d.get(off..)?.get(..N)?.try_into().ok()
 }
 
-fn u32le(d: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([d[off], d[off + 1], d[off + 2], d[off + 3]])
+fn u16le(d: &[u8], off: usize) -> Option<u16> {
+    bytes_at::<2>(d, off).map(u16::from_le_bytes)
+}
+
+fn u32le(d: &[u8], off: usize) -> Option<u32> {
+    bytes_at::<4>(d, off).map(u32::from_le_bytes)
 }
 
 #[cfg(test)]
@@ -608,7 +653,7 @@ mod budget_tests {
         let d = corpus("house.skp");
         let walked = walk(&d, crate::budget::unlimited()).ok().unwrap();
         let count_at = walked.defs[0].start - 4;
-        let n = u32le(&d, count_at) as usize;
+        let n = u32le(&d, count_at).expect("house.skp holds the count") as usize;
         let (first, mut last) = (walked.defs[0].slot, 0);
         let mut end = count_at + 4;
         for _ in 0..n {

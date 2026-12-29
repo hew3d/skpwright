@@ -1372,7 +1372,7 @@ const OUT_BUF: usize = 65536;
 /// (fast) or 9 (slow, maximum), raw DEFLATE, the whole input in one `deflate(Z_NO_FLUSH)` loop
 /// over 64 KiB output buffers and then `deflate(Z_FINISH)` to the end.
 pub(crate) fn compress(data: &[u8], level: u8) -> Vec<u8> {
-    assert!(
+    debug_assert!(
         matches!(level, 0 | 1 | 9),
         "only zlib levels 0, 1 and 9 are reproduced"
     );

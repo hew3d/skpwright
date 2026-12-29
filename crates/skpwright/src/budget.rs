@@ -10,6 +10,17 @@
 //! gave, so that a spent budget is never taken for damage or for absence,
 //! and no fallback reader starts after it.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::cell::Cell;
 use std::fs::File;
 use std::io::Read;
@@ -199,7 +210,7 @@ impl Budget {
 
     /// The memory that may still be taken, in bytes.
     fn memory_left(&self) -> u64 {
-        self.memory.limit - self.memory.used.get()
+        self.memory.limit.saturating_sub(self.memory.used.get())
     }
 
     /// The limit passed, if one was.

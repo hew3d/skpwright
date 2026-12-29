@@ -15,6 +15,18 @@
     html_favicon_url = "https://raw.githubusercontent.com/hew3d/skpwright/main/brand/icon-small.png"
 )]
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unreachable,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unwrap_in_result
+    )
+)]
 // Without the `unstable` feature the tier's items are crate-private and
 // some have no caller.
 #![cfg_attr(not(feature = "unstable"), allow(dead_code))]
@@ -194,6 +206,16 @@ pub use views_mesh::{
 pub use write::{WriteOptions, Written};
 
 #[cfg(feature = "unstable")]
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub mod unstable {
     //! Items exempt from the stability promise: they may change or go in
     //! any release. This module exists only with the `unstable` feature.
@@ -351,12 +373,32 @@ pub mod unstable {
 /// the whole grammar. A file that passes is understood completely. A
 /// stream-container file is held to the grammar alone, so one that
 /// [`Document::parse`] refuses for its in-place setters can still pass.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub fn verify(d: &[u8]) -> Result<(), Error> {
     verify_with(d, &ReadOptions::new())
 }
 
 /// [`verify`] within the limits of `options`. A check that would pass one
 /// is an [`ErrorKind::Limit`].
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub fn verify_with(d: &[u8], options: &ReadOptions) -> Result<(), Error> {
     let budget = options.budget();
     match detect_container(d) {
@@ -371,11 +413,31 @@ pub fn verify_with(d: &[u8], options: &ReadOptions) -> Result<(), Error> {
 
 /// The records of a file of either container as text:
 /// [`Document::records`] or [`StreamDocument::records`].
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn records(d: &[u8]) -> Result<String, Error> {
     records_with(d, &ReadOptions::new())
 }
 
 /// [`records`] within the limits of `options`.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn records_with(d: &[u8], options: &ReadOptions) -> Result<String, Error> {
     let budget = options.budget();
     match detect_container(d) {
@@ -392,12 +454,32 @@ pub(crate) fn records_with(d: &[u8], options: &ReadOptions) -> Result<String, Er
 /// archive entry of an archive-container file encoded again, a stream-container file
 /// written from its records. The bytes are the file's own for a file
 /// SketchUp saved.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub fn repack(d: &[u8]) -> Result<Vec<u8>, Error> {
     repack_with(d, &ReadOptions::new())
 }
 
 /// [`repack`] within the limits of `options`, which the read of the file
 /// is charged to. A read that would pass one is an [`ErrorKind::Limit`].
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub fn repack_with(d: &[u8], options: &ReadOptions) -> Result<Vec<u8>, Error> {
     let budget = options.budget();
     match detect_container(d) {
@@ -420,8 +502,18 @@ pub fn repack_with(d: &[u8], options: &ReadOptions) -> Result<Vec<u8>, Error> {
 /// say WHAT a file is before refusing it. The model GUID is a per-model
 /// identifier the stream container's header carries (SKP_FORMAT §2);
 /// it is `None` for any other container, whose header has no such field.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn header_info(d: &[u8]) -> Option<(String, Option<String>)> {
-    let d = &d[ctx::last_copy(d)..];
+    let d = d.get(ctx::last_copy(d)..)?;
     let h = header::parse_header(d)?;
     let guid = (detect_container(d) == Container::Stream).then_some(h.model_guid);
     Some((h.version, guid))
@@ -505,6 +597,16 @@ pub(crate) const MAX_ARRAYS: usize = 64;
 /// Whether `value` nests arrays in more than `limit` levels, an array of
 /// scalars being one level. The stack it needs does not grow with their
 /// depth: what recurses over a value is called after this has bounded it.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn arrays_deeper_than(value: &Value, limit: usize) -> bool {
     let Value::Array(items) = value else {
         return false;
@@ -527,11 +629,21 @@ pub(crate) fn arrays_deeper_than(value: &Value, limit: usize) -> bool {
 }
 
 /// How many dictionaries `set` holds, those below them included.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn count_dictionaries(set: &[Dictionary]) -> usize {
     let mut open: Vec<&Dictionary> = set.iter().collect();
-    let mut count = 0;
+    let mut count = 0_usize;
     while let Some(d) = open.pop() {
-        count += 1;
+        count = count.saturating_add(1);
         open.extend(&d.children);
     }
     count
@@ -550,6 +662,16 @@ pub(crate) struct Cut {
 /// [`MAX_NESTING`], and what lies deeper. The stack it needs does not
 /// grow with the depth of `set`, unlike that of `Clone`: the writers take
 /// dictionaries through here.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn bounded_dictionaries<'a>(
     set: impl IntoIterator<Item = &'a Dictionary>,
 ) -> (Vec<Dictionary>, Cut) {
@@ -570,8 +692,10 @@ pub(crate) fn bounded_dictionaries<'a>(
                 if open.len() <= MAX_NESTING {
                     open.push((shallow(d), d.children.iter()));
                 } else {
-                    cut.dictionaries += count_dictionaries(std::slice::from_ref(d));
-                    cut.flags += matdict::flagged(std::iter::once(d));
+                    let held = count_dictionaries(std::slice::from_ref(d));
+                    cut.dictionaries = cut.dictionaries.saturating_add(held);
+                    let flags = matdict::flagged(std::iter::once(d));
+                    cut.flags = cut.flags.saturating_add(flags);
                 }
             } else if let Some((done, _)) = open.pop() {
                 match open.last_mut() {
@@ -585,6 +709,16 @@ pub(crate) fn bounded_dictionaries<'a>(
 }
 
 /// The note of a writer about dictionaries deeper than [`MAX_NESTING`].
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn deep_note(count: usize) -> Note {
     Note::counted(
         NoteKind::NestedDictionariesTooDeep,
@@ -615,6 +749,16 @@ pub struct Dictionary {
     pub children: Vec<Dictionary>,
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 impl Dictionary {
     /// A dictionary named `name` with no entries and no children.
     pub fn new(name: impl Into<String>) -> Self {
@@ -716,6 +860,16 @@ pub enum Owner {
     Environments,
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 impl Owner {
     /// A settings or list owner: the model's settings and lists rather
     /// than an object of its drawing. The archive container holds all of
@@ -999,6 +1153,16 @@ pub enum Diagnostic {
 }
 
 /// What a writer says of a file that held [`Diagnostic::EarlierCopy`].
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn earlier_copy_note(len: usize) -> Note {
     Note::new(
         NoteKind::EarlierCopy,
@@ -1023,6 +1187,16 @@ pub enum RunFilterReason {
     },
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 impl Diagnostic {
     /// Desync diagnostics indicate the walker lost and re-found (or lost and
     /// gave up on) the stream — never expected on a clean file of releases
@@ -1066,6 +1240,16 @@ pub(crate) fn skipped_face(at: usize) -> Diagnostic {
 
 /// Whether the file is in the 8-bit string form (§2).
 #[doc(hidden)]
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn is_8bit_form(d: &[u8]) -> bool {
     header::is_8bit(d)
 }
@@ -1074,6 +1258,16 @@ pub(crate) fn is_8bit_form(d: &[u8]) -> bool {
 /// filters (drop degenerate + low-confidence runs). The byte scan knows
 /// only the UTF-16 string form: a file in the 8-bit form (§2) gives no
 /// runs (see [`geometry_runs_with_diagnostics`]).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn geometry_runs(d: &[u8]) -> Vec<GeometryRun> {
     geometry_runs_with_diagnostics(d).0
 }
@@ -1084,12 +1278,32 @@ pub(crate) fn geometry_runs(d: &[u8]) -> Vec<GeometryRun> {
 /// A file in the 8-bit string form (§2) is not scanned, since the scan
 /// knows only the UTF-16 form: the result is empty, with one
 /// [`Diagnostic::WholeFileRefused`] that says so.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn geometry_runs_with_diagnostics(d: &[u8]) -> (Vec<GeometryRun>, Vec<Diagnostic>) {
     geometry_runs_within(d, &budget::Budget::unlimited())
 }
 
 /// [`geometry_runs_with_diagnostics`], charged to `budget`: the runs read
 /// so far where it is spent.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn geometry_runs_within(
     d: &[u8],
     budget: &budget::Budget,
@@ -1113,14 +1327,14 @@ pub(crate) fn geometry_runs_within(
                 carchive::Slot::Object(entity::Entity::InstancePlaced { .. })
             )
         };
-        let row = size_of::<GeometryRun>() + size_of::<Diagnostic>();
+        let row = size_of::<GeometryRun>().saturating_add(size_of::<Diagnostic>());
         let paid = budget
-            .charge(2 * run.map.len())
+            .charge(run.map.len().saturating_mul(2))
             .and_then(|()| budget.reserve(row))
             .and_then(|()| {
                 // The row of an instance and the digits of its GUID.
                 let n = run.map.iter().filter(placed).count();
-                budget.reserve(n * (size_of::<PlacedInstance>() + 32))
+                budget.reserve(n.saturating_mul(size_of::<PlacedInstance>().saturating_add(32)))
             })
             .and_then(|()| budget.reserve_of::<Diagnostic>(run.diagnostics.len()));
         if paid.is_err() {
@@ -1147,7 +1361,10 @@ pub(crate) fn geometry_runs_within(
         // handful of "objects" carry zero back-ref constraints — nothing
         // vouches for it. Real runs are framed (or, like attributes.skp's
         // fragments, carry constraints).
-        if run.frame.is_none() && con == 0 && vertices + edges + run.count("CFace") < 4 {
+        let held = vertices
+            .saturating_add(edges)
+            .saturating_add(run.count("CFace"));
+        if run.frame.is_none() && con == 0 && held < 4 {
             diagnostics.push(Diagnostic::RunFiltered {
                 start: run.start,
                 reason: RunFilterReason::Degenerate,
@@ -1237,12 +1454,24 @@ pub(crate) fn geometry_runs_within(
 
 /// Enumerate every class in a file via its `CVersionMap`: `(classname, schema)`.
 /// Works on any file (the version map is written up front).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn inventory(d: &[u8], budget: &budget::Budget) -> Result<Vec<(String, u32)>, Stall> {
     let start = header::object_stream_start(d).ok_or_else(|| Stall_new("<no header>"))?;
     let mut ar = carchive::CArchive::new(d, start, budget);
     let vm = ar.read_object()?;
     if let carchive::Child::Obj(idx) = vm {
-        if let carchive::Slot::Object(entity::Entity::VersionMap { entries }) = &mut ar.map[idx] {
+        if let Some(carchive::Slot::Object(entity::Entity::VersionMap { entries })) =
+            ar.map.get_mut(idx)
+        {
             return Ok(std::mem::take(entries));
         }
     }
@@ -1250,6 +1479,16 @@ pub(crate) fn inventory(d: &[u8], budget: &budget::Budget) -> Result<Vec<(String
 }
 
 #[allow(non_snake_case)]
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn Stall_new(msg: &str) -> Stall {
     Stall {
         class: msg.to_string(),

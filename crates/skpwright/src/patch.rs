@@ -5,6 +5,17 @@
 //! string, an XML attribute or an XML element, and for a `flag bits on
 //! <kind>` class one byte holding the bits the model does not name.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{HashMap, HashSet};
 
 use crate::archive_read::tag_end;
@@ -72,7 +83,7 @@ fn archive(
     let mut doc = ArchiveDocument::open(bytes)?;
     let xml: Vec<&XmlConstant> = XML.iter().filter(|c| c.class == class).collect();
     let held = if !xml.is_empty() {
-        xml_site(&mut doc, &xml, ordinal, value)?
+        xml_site(&mut doc, &xml, class, ordinal, value)?
     } else {
         let rows: Vec<&ArchiveConstant> = ARCHIVE.iter().filter(|c| c.class == class).collect();
         let Some(first) = rows.first() else {
@@ -83,18 +94,19 @@ fn archive(
                 .entry("meta/meta.dat")
                 .ok_or_else(|| no_site(class, ordinal))?;
             let mut records = meta_records(meta, 0)?;
-            let held = record_site(&mut records, &rows, ordinal, value)?;
+            let held = record_site(&mut records, &rows, class, ordinal, value)?;
             if value.is_some() {
                 let out = records.iter().flat_map(Record::to_bytes).collect();
                 doc.set_entry("meta/meta.dat", out);
             }
             held
         } else {
-            let mut roots = vec![doc.tree()?];
-            expand(&mut roots[0], 0);
-            let held = record_site(&mut roots, &rows, ordinal, value)?;
+            let mut root = doc.tree()?;
+            expand(&mut root, 0);
+            let roots = std::slice::from_mut(&mut root);
+            let held = record_site(roots, &rows, class, ordinal, value)?;
             if value.is_some() {
-                doc.set_tree(&roots[0]);
+                doc.set_tree(&root);
             }
             held
         }
@@ -129,7 +141,7 @@ fn expand(record: &mut Record, depth: usize) {
     }
     if let Some(kids) = record.children_mut().filter(|_| depth < 64) {
         for kid in kids {
-            expand(kid, depth + 1);
+            expand(kid, depth.saturating_add(1));
         }
     }
 }
@@ -146,7 +158,7 @@ fn meta_records(bytes: &[u8], depth: usize) -> Result<Vec<Record>, Error> {
             .ok_or_else(|| Error::damaged("meta.dat does not frame as records".into()))?;
         out.push(
             if depth < 8 && matches!(tag, 0x0064 | 0x0067 | 0x0068 | 0x2328) {
-                Record::kids(tag, meta_records(body, depth + 1)?)
+                Record::kids(tag, meta_records(body, depth.saturating_add(1))?)
             } else {
                 Record::leaf(tag, body)
             },
@@ -160,7 +172,10 @@ fn meta_records(bytes: &[u8], depth: usize) -> Result<Vec<Record>, Error> {
 /// the record may be absent, of the record that holds it.
 fn target(row: &ArchiveConstant) -> (&[u16], bool) {
     match row.written {
-        Written::FlagBits { .. } | Written::Absent => (&row.path[..row.path.len() - 1], true),
+        Written::FlagBits { .. } | Written::Absent => {
+            let parent = row.path.split_last().map_or(row.path, |(_, parent)| parent);
+            (parent, true)
+        }
         _ => (row.path, false),
     }
 }
@@ -199,10 +214,10 @@ fn at_place<'a>(records: &'a mut [Record], at: &[usize]) -> Option<&'a mut Recor
 fn record_site(
     roots: &mut [Record],
     rows: &[&ArchiveConstant],
+    class: &str,
     ordinal: usize,
     value: Option<&[u8]>,
 ) -> Result<Vec<u8>, Error> {
-    let class = rows[0].class;
     if class.starts_with("constant line style list") {
         return line_style_list(roots, class, ordinal, value);
     }
@@ -212,7 +227,7 @@ fn record_site(
         .into_iter()
         .nth(ordinal)
         .ok_or_else(|| no_site(class, ordinal))?;
-    let row = rows[k];
+    let row = *rows.get(k).ok_or_else(|| no_site(class, ordinal))?;
     let record = at_place(roots, &at).ok_or_else(|| no_site(class, ordinal))?;
     let (_, parent) = target(row);
     if !parent {
@@ -222,7 +237,7 @@ fn record_site(
         }
         return Ok(held);
     }
-    let tag = row.path[row.path.len() - 1];
+    let &tag = row.path.last().ok_or_else(|| no_site(class, ordinal))?;
     let child = record.get(tag).map(|c| c.to_bytes().split_off(6));
     let kids = record
         .children_mut()
@@ -252,7 +267,11 @@ fn record_site(
 fn put(kids: &mut Vec<Record>, tag: u16, bytes: Option<Vec<u8>>) {
     let at = kids.iter().position(|r| r.tag == tag);
     match (at, bytes) {
-        (Some(i), Some(b)) => kids[i] = Record::leaf(tag, b),
+        (Some(i), Some(b)) => {
+            if let Some(kid) = kids.get_mut(i) {
+                *kid = Record::leaf(tag, b);
+            }
+        }
         (Some(i), None) => {
             kids.remove(i);
         }
@@ -269,7 +288,7 @@ fn line_style_list(
     ordinal: usize,
     value: Option<&[u8]>,
 ) -> Result<Vec<u8>, Error> {
-    let next_id = roots.iter().map(max_id).max().unwrap_or(0) + 1;
+    let next_id = roots.iter().map(max_id).max().unwrap_or(0).checked_add(1);
     let list = roots
         .first_mut()
         .and_then(|r| r.path_mut(&[0x0208, 0x4074, 0x4075]))
@@ -282,8 +301,10 @@ fn line_style_list(
             .unwrap_or_default()
     };
     if class.ends_with("length") {
-        let held = (list.len() as u32).to_le_bytes().to_vec();
+        let count = u32::try_from(list.len()).map_err(|_| no_site(class, ordinal))?;
+        let held = count.to_le_bytes().to_vec();
         if let Some(v) = value {
+            let next_id = next_id.ok_or_else(|| no_site(class, ordinal))?;
             let mut style = list.last().ok_or_else(|| no_site(class, ordinal))?.clone();
             let id = style
                 .path_mut(&[0x05DC, 0x05DE])
@@ -300,12 +321,12 @@ fn line_style_list(
         }
         Ok(held)
     } else {
-        if ordinal + 1 >= list.len() {
-            return Err(no_site(class, ordinal));
-        }
-        let held = name(&list[ordinal]);
+        let next = (ordinal.checked_add(1).filter(|&n| n < list.len()))
+            .ok_or_else(|| no_site(class, ordinal))?;
+        let held = list.get(ordinal).map(name);
+        let held = held.ok_or_else(|| no_site(class, ordinal))?;
         if value.is_some() {
-            list.swap(ordinal, ordinal + 1);
+            list.swap(ordinal, next);
         }
         Ok(held)
     }
@@ -391,7 +412,7 @@ fn elements(xml: &str, row: &XmlConstant) -> Vec<std::ops::Range<usize>> {
         for (start, _) in xml.match_indices("    <sty:item id=\"7019\">") {
             while closes.next_if(|&at| at < start).is_some() {}
             if let Some(at) = closes.peek() {
-                list(start, at + close.len());
+                list(start, at.saturating_add(close.len()));
             }
         }
         return out;
@@ -407,7 +428,8 @@ fn elements(xml: &str, row: &XmlConstant) -> Vec<std::ops::Range<usize>> {
     let mut closes: Vec<(&str, usize)> = Vec::new();
     if row.attribute.is_empty() {
         closes.extend(tags(xml).filter_map(|(at, closing, full)| {
-            let ends = closing && xml[at + 2 + full.len()..].starts_with('>');
+            let after = at.saturating_add(2).saturating_add(full.len());
+            let ends = closing && xml.get(after..).is_some_and(|r| r.starts_with('>'));
             (ends && local(full) == row.element).then_some((full, at))
         }));
         closes.sort_unstable();
@@ -421,14 +443,15 @@ fn elements(xml: &str, row: &XmlConstant) -> Vec<std::ops::Range<usize>> {
         if closing || !inside || name != row.element {
             continue;
         }
-        let Some(tag) = whole_tag(&xml[start..]) else {
+        let Some(tag) = xml.get(start..).and_then(whole_tag) else {
             continue;
         };
-        let mut end = start + tag + 1;
-        if row.attribute.is_empty() && !xml[..end].ends_with("/>") {
+        let mut end = start.saturating_add(tag).saturating_add(1);
+        let closed = xml.get(..end).is_some_and(|s| s.ends_with("/>"));
+        if row.attribute.is_empty() && !closed {
             let next = closes.partition_point(|&close| close < (full, end));
             if let Some((_, at)) = closes.get(next).filter(|(name, _)| *name == full) {
-                end = at + "</>".len() + full.len();
+                end = at.saturating_add("</>".len()).saturating_add(full.len());
             }
         }
         list(start, end);
@@ -439,14 +462,14 @@ fn elements(xml: &str, row: &XmlConstant) -> Vec<std::ops::Range<usize>> {
 /// Each tag of `xml`: the place of its `<`, whether it is an end tag, and its
 /// name with the prefix.
 fn tags(xml: &str) -> impl Iterator<Item = (usize, bool, &str)> {
-    xml.match_indices('<').map(|(at, _)| {
-        let rest = &xml[at + 1..];
+    xml.match_indices('<').filter_map(|(at, _)| {
+        let rest = xml.get(at.checked_add(1)?..)?;
         let (closing, rest) = match rest.strip_prefix('/') {
             Some(rest) => (true, rest),
             None => (false, rest),
         };
         let len = rest.find(|c: char| c.is_whitespace() || matches!(c, '/' | '>' | '<'));
-        (at, closing, &rest[..len.unwrap_or(rest.len())])
+        Some((at, closing, rest.get(..len.unwrap_or(rest.len()))?))
     })
 }
 
@@ -476,27 +499,28 @@ fn whole_tag(s: &str) -> Option<usize> {
 fn textured(xml: &str) -> bool {
     let tag = xml
         .find("<mat:material ")
-        .map(|at| &xml[at..])
-        .and_then(|rest| Some(&rest[..=tag_end(rest)?]));
-    let flag = tag.is_some_and(|t| attribute(t, "hasTexture").is_some_and(|a| &t[a] == "1"));
+        .and_then(|at| xml.get(at..))
+        .and_then(|rest| rest.get(..=tag_end(rest)?));
+    let flag =
+        tag.is_some_and(|t| attribute(t, "hasTexture").is_some_and(|a| t.get(a) == Some("1")));
     flag && xml.contains("<mat:texture")
 }
 
 /// The range of the value of `attribute` in a start tag.
 fn attribute(tag: &str, name: &str) -> Option<std::ops::Range<usize>> {
     let key = format!(" {name}=\"");
-    let start = tag.find(&key)? + key.len();
-    let end = start + tag[start..].find('"')?;
+    let start = tag.find(&key)?.checked_add(key.len())?;
+    let end = start.checked_add(tag.get(start..)?.find('"')?)?;
     Some(start..end)
 }
 
 fn xml_site(
     doc: &mut ArchiveDocument,
     rows: &[&XmlConstant],
+    class: &str,
     ordinal: usize,
     value: Option<&[u8]>,
 ) -> Result<Vec<u8>, Error> {
-    let class = rows[0].class;
     let tree = doc.tree()?;
     let mut left = ordinal;
     // The entries of every row's documents, in archive order.
@@ -507,7 +531,9 @@ fn xml_site(
     }
     entries.sort();
     for (at, k) in entries {
-        let row = rows[k];
+        let Some(&row) = rows.get(k) else {
+            continue;
+        };
         let Some((_, bytes)) = doc.entry_at(at) else {
             continue;
         };
@@ -517,7 +543,10 @@ fn xml_site(
         let mut xml = xml.to_string();
         let mut found = elements(&xml, row);
         if row.value.is_some() && !row.attribute.is_empty() {
-            found.retain(|r| attribute(&xml[r.clone()], row.attribute).is_some());
+            found.retain(|r| {
+                let tag = xml.get(r.clone());
+                tag.is_some_and(|t| attribute(t, row.attribute).is_some())
+            });
         }
         // An element the writer does not always write: the place for it.
         if found.is_empty() && row.attribute.is_empty() && row.value.is_none() {
@@ -526,7 +555,7 @@ fn xml_site(
             }
         }
         let Some(range) = found.get(left).cloned() else {
-            left -= found.len().min(left);
+            left = left.saturating_sub(found.len());
             continue;
         };
         let text = |v: &[u8]| {
@@ -535,17 +564,20 @@ fn xml_site(
                 .map_err(|_| bad_value(class))
         };
         let held = if row.attribute.is_empty() {
-            let held = xml[range.clone()].to_string();
+            let held = xml.get(range.clone()).map(str::to_string);
+            let held = held.ok_or_else(|| no_site(class, ordinal))?;
             if let Some(v) = value {
                 xml.replace_range(range, &text(v)?);
             }
             held
         } else {
-            let tag = &xml[range.clone()];
+            let tag = xml.get(range.clone());
+            let tag = tag.ok_or_else(|| no_site(class, ordinal))?;
             match attribute(tag, row.attribute) {
                 Some(a) => {
-                    let a = range.start + a.start..range.start + a.end;
-                    let held = crate::archive_read::unescape(&xml[a.clone()]);
+                    let a = range.start.saturating_add(a.start)..range.start.saturating_add(a.end);
+                    let held = xml.get(a.clone()).map(crate::archive_read::unescape);
+                    let held = held.ok_or_else(|| no_site(class, ordinal))?;
                     if let Some(v) = value {
                         xml.replace_range(a, &esc_attr_uncounted(&text(v)?));
                     }
@@ -554,7 +586,7 @@ fn xml_site(
                 None => {
                     if let Some(v) = value {
                         let slash = usize::from(tag.ends_with("/>"));
-                        let at = range.end - 1 - slash;
+                        let at = range.end.saturating_sub(1).saturating_sub(slash);
                         let new = format!(" {}=\"{}\"", row.attribute, {
                             esc_attr_uncounted(&text(v)?)
                         });
@@ -839,7 +871,7 @@ fn base_flags(d: &mut Drawbase, release: crate::Release, value: Option<&[u8]>) -
         d.locked,
     ];
     let n = if release.drawbase_has_locked() { 6 } else { 5 };
-    let old = fixed(&mut b[..n], value);
+    let old = fixed(b.get_mut(..n)?, value);
     [
         d.hidden,
         d.casts_shadows,
@@ -853,13 +885,14 @@ fn base_flags(d: &mut Drawbase, release: crate::Release, value: Option<&[u8]>) -
 
 /// The bytes at `offsets` of `block`.
 fn scattered(block: &mut [u8], offsets: &[usize], value: Option<&[u8]>) -> Option<Vec<u8>> {
-    let old = offsets.iter().map(|&o| block[o]).collect();
+    let old: Option<Vec<u8>> = offsets.iter().map(|&o| block.get(o).copied()).collect();
+    let old = old?;
     if let Some(v) = value {
         if v.len() != offsets.len() {
             return None;
         }
         for (&o, &b) in offsets.iter().zip(v) {
-            block[o] = b;
+            *block.get_mut(o)? = b;
         }
     }
     Some(old)
@@ -945,8 +978,8 @@ fn object_site(
         (F::LineStyleScales, Body::LineStyle(l)) => {
             let mut b: Vec<u8> = l.scales.iter().flat_map(|v| v.to_le_bytes()).collect();
             let old = fixed(&mut b, value);
-            for (k, v) in l.scales.iter_mut().enumerate() {
-                *v = f64::from_le_bytes(b[8 * k..8 * k + 8].try_into().ok()?);
+            for (v, c) in l.scales.iter_mut().zip(b.as_chunks::<8>().0) {
+                *v = f64::from_le_bytes(*c);
             }
             old
         }
@@ -992,7 +1025,7 @@ fn object_site(
         }
         (F::PhotoOne, Body::BackgroundImage(b)) => byte(&mut b.one, value),
         (F::PhotoTail, Body::BackgroundImage(b)) if rel.photo_has_size() => {
-            fixed(&mut b.tail[..rel.photo_tail_len()], value)
+            fixed(b.tail.get_mut(..rel.photo_tail_len())?, value)
         }
         (F::CameraOne, Body::Camera(c)) if rel.camera_is_object() => short(&mut c.one, value),
         (F::CameraBody, Body::Camera(c)) => fixed(&mut c.body[105..129], value),
@@ -1072,11 +1105,11 @@ fn block_field(
         .1;
     let mut start = 0;
     for &(a, b) in file.parts {
-        if a <= off && off + len <= b {
-            let at = start + off - a;
-            return fixed(block.get_mut(at..at + len)?, value);
+        if a <= off && off.checked_add(len)? <= b {
+            let at = off.checked_sub(a)?.checked_add(start)?;
+            return fixed(block.get_mut(at..at.checked_add(len)?)?, value);
         }
-        start += b - a;
+        start = start.checked_add(b.checked_sub(a)?)?;
     }
     None
 }
@@ -1089,10 +1122,10 @@ fn own_site(
     value: Option<&[u8]>,
 ) -> Option<Vec<u8>> {
     use StreamField as F;
-    let root = |f: &mut File17, k: usize| word(&mut f.root[k], value);
+    let root = |f: &mut File17, k: usize| word(f.root.get_mut(k)?, value);
     match field {
         F::DocType => string(&mut f.doc_type, value),
-        F::B15 => fixed(&mut f.b15[..file.release.thumbnail_run_len()], value),
+        F::B15 => fixed(f.b15.get_mut(..file.release.thumbnail_run_len())?, value),
         F::OptionsName => string(&mut f.options_name, value),
         F::Root0 => root(f, 0),
         F::Root1 => root(f, 1),
@@ -1100,15 +1133,15 @@ fn own_site(
         F::Z70 => {
             let rel = file.release;
             let n = if rel.option_sets_after_axes() {
-                63 + rel.options_tail_len()
+                rel.options_tail_len().saturating_add(63)
             } else {
                 rel.run_len(70)
             };
-            fixed(&mut f.z70[..n], value)
+            fixed(f.z70.get_mut(..n)?, value)
         }
         F::FontsPre if file.release.space_run_len() > 0 => {
             let n = file.release.run_len(3);
-            fixed(&mut f.fonts_pre[..n], value)
+            fixed(f.fonts_pre.get_mut(..n)?, value)
         }
         F::Zero if file.release.has_styles() => word(&mut f.zero, value),
         F::DimensionDefaults => {
@@ -1135,10 +1168,10 @@ fn own_site(
         F::SpaceGroups if file.groups => groups(&mut f.space.groups, value),
         F::SpaceGroupsTail if file.groups => fixed(&mut f.space.groups.3[4..], value),
         F::SpaceDrawbase => base_flags(&mut f.space.drawbase, file.release, value),
-        F::RenderingView(off) if off == RENDERING_LEN => fixed(
-            &mut f.rendering_tail[..file.release.rendering_tail_len()],
-            value,
-        ),
+        F::RenderingView(off) if off == RENDERING_LEN => {
+            let len = file.release.rendering_tail_len();
+            fixed(f.rendering_tail.get_mut(..len)?, value)
+        }
         F::RenderingView(off) => block_field(&mut f.rendering.fields.0, file, off, value),
         _ => None,
     }
@@ -1155,7 +1188,7 @@ fn line_style_file_list(
 ) -> Option<Vec<u8>> {
     let list = &mut f.line_styles;
     if field == StreamField::LineStyleCount {
-        let held = (list.len() as u32).to_le_bytes().to_vec();
+        let held = u32::try_from(list.len()).ok()?.to_le_bytes().to_vec();
         if let Some(v) = value {
             let mut obj = list.last()?.obj()?.clone();
             obj.id = free_id;
@@ -1166,15 +1199,13 @@ fn line_style_file_list(
         }
         return Some(held);
     }
-    if ordinal + 1 >= list.len() {
-        return None;
-    }
-    let held = match &list[ordinal].obj()?.body {
+    let next = ordinal.checked_add(1).filter(|&n| n < list.len())?;
+    let held = match &list.get(ordinal)?.obj()?.body {
         Body::LineStyle(l) => l.name.text().into_bytes(),
         _ => return None,
     };
     if value.is_some() {
-        list.swap(ordinal, ordinal + 1);
+        list.swap(ordinal, next);
     }
     Some(held)
 }
@@ -1199,7 +1230,9 @@ fn stream(
         release,
         parts: release.rendering_parts_in(f.classes),
         groups: release.space_has_groups_in(f.classes),
-        free_id: largest + 1,
+        free_id: largest
+            .checked_add(1)
+            .ok_or_else(|| no_site(class, ordinal))?,
     };
     let mut left = ordinal;
     let mut held = None;
@@ -1224,7 +1257,7 @@ fn stream(
                 held = own_site(&mut f, row.field, &file, value).map(|_| found);
                 break;
             }
-            left -= 1;
+            left = left.saturating_sub(1);
         }
         let field = row.field;
         let mut bad = false;
@@ -1237,8 +1270,8 @@ fn stream(
                     bad = value.is_some() && object_site(body, field, k, &file, value).is_none();
                     return Some(old);
                 }
-                left -= 1;
-                k += 1;
+                left = left.saturating_sub(1);
+                k = k.saturating_add(1);
             }
         });
         if bad {
@@ -1321,7 +1354,9 @@ fn record_values(
     for row in targets.get(path.as_slice()).into_iter().flatten() {
         let (_, parent) = target(row);
         let value = if parent {
-            let tag = row.path[row.path.len() - 1];
+            let Some(&tag) = row.path.last() else {
+                continue;
+            };
             let child = record.get(tag).map(|c| c.to_bytes().split_off(6));
             match row.written {
                 Written::FlagBits { modelled } => Some(vec![
@@ -1358,10 +1393,12 @@ fn list_values(root: &Record, out: &mut Vec<(&'static str, Vec<u8>)>) {
         .iter()
         .map(|r| r.get(0x4077).and_then(Record::bytes).unwrap_or_default())
         .collect();
-    out.push((
-        "constant line style list length",
-        (styles.len() as u32).to_le_bytes().to_vec(),
-    ));
+    if let Ok(count) = u32::try_from(styles.len()) {
+        out.push((
+            "constant line style list length",
+            count.to_le_bytes().to_vec(),
+        ));
+    }
     out.push(("constant line style list order", names.join(&0)));
 }
 
@@ -1375,11 +1412,16 @@ fn xml_values(doc: &ArchiveDocument, tree: &Record, out: &mut Vec<(&'static str,
                 continue;
             };
             for range in elements(xml, row) {
-                let tag = &xml[range];
+                let Some(tag) = xml.get(range) else {
+                    continue;
+                };
                 if row.attribute.is_empty() {
                     out.push((row.class, tag.as_bytes().to_vec()));
                 } else if let Some(a) = attribute(tag, row.attribute) {
-                    let value = crate::archive_read::unescape(&tag[a]);
+                    let Some(held) = tag.get(a) else {
+                        continue;
+                    };
+                    let value = crate::archive_read::unescape(held);
                     out.push((row.class, value.into_bytes()));
                 }
             }
@@ -1413,10 +1455,12 @@ fn stream_values(f: &mut File17, out: &mut Vec<(&'static str, Vec<u8>)>) {
         })
         .collect();
     if !names.is_empty() {
-        out.push((
-            "constant line style list length",
-            (names.len() as u32).to_le_bytes().to_vec(),
-        ));
+        if let Ok(count) = u32::try_from(names.len()) {
+            out.push((
+                "constant line style list length",
+                count.to_le_bytes().to_vec(),
+            ));
+        }
         out.push((
             "constant line style list order",
             names.join("\0").into_bytes(),
@@ -1433,7 +1477,7 @@ fn stream_values(f: &mut File17, out: &mut Vec<(&'static str, Vec<u8>)>) {
                 let mut k = 0;
                 while let Some(value) = object_site(body, field, k, &file, None) {
                     out.push((class, value));
-                    k += 1;
+                    k = k.saturating_add(1);
                 }
             }
             None

@@ -5,6 +5,17 @@
 //! positions in them, no handles. Any mutable access to the raw model drops
 //! them all, so none can go stale; a plain read builds none.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::OnceLock;
@@ -370,7 +381,10 @@ impl Held {
         fn of<V>(pairs: &[(usize, V)]) -> HashMap<usize, usize> {
             firsts(pairs.iter().enumerate().map(|(at, p)| (p.0, at)))
         }
-        let map = self.index.keyed[list as usize].get_or_init(|| {
+        // bound: `keyed` holds one cell for each variant of `Keyed`.
+        #[allow(clippy::indexing_slicing)]
+        let cell = &self.index.keyed[list as usize];
+        let map = cell.get_or_init(|| {
             let f = &self.raw.features;
             match list {
                 Keyed::MaterialPbr => of(&f.material_pbr),
@@ -397,15 +411,20 @@ impl Held {
     fn folders(&self) -> &Folders {
         self.index.folders.get_or_init(|| {
             let mut out = Folders::default();
-            let mut top = 0;
+            let mut top = 0usize;
             for (at, (parent, folder)) in folders(&self.raw.features.layer_folders)
                 .into_iter()
                 .enumerate()
             {
+                // bound: the list is in pre-order, so a parent is the
+                // position of a folder already pushed, which has at least
+                // the child just pushed.
+                #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
                 let nth = match parent {
                     None => {
-                        top += 1;
-                        top - 1
+                        let nth = top;
+                        top = nth.saturating_add(1);
+                        nth
                     }
                     Some(p) => {
                         out.held[p].children.push(at);
@@ -470,8 +489,9 @@ impl Held {
             let mut out: HashMap<usize, Vec<(usize, usize)>> = HashMap::new();
             for (run, held) in self.raw.geometry.iter().enumerate() {
                 for (position, p) in held.placed.iter().enumerate() {
-                    if let Ok(at) = links.binary_search_by_key(&p.defref, |l| l.0) {
-                        out.entry(links[at].1).or_default().push((run, position));
+                    let at = links.binary_search_by_key(&p.defref, |l| l.0).ok();
+                    if let Some(link) = at.and_then(|at| links.get(at)) {
+                        out.entry(link.1).or_default().push((run, position));
                     }
                 }
             }

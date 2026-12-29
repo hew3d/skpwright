@@ -2,6 +2,17 @@
 //! list position, archive slot, map index, persistent id or name refers to
 //! something that is there.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{HashMap, HashSet};
 
 use crate::features::LayerFolder;
@@ -51,7 +62,9 @@ struct Checker<'a> {
 }
 
 fn count_folders(list: &[LayerFolder]) -> usize {
-    list.iter().map(|f| 1 + count_folders(&f.folders)).sum()
+    list.iter()
+        .map(|f| count_folders(&f.folders).saturating_add(1))
+        .sum()
 }
 
 impl<'a> Checker<'a> {
@@ -95,7 +108,8 @@ impl<'a> Checker<'a> {
         pids.extend(m.radial_dimensions.iter().map(|x| x.pid));
         pids.remove(&0);
         let mut entity_pids: HashSet<u32> = (runs.values())
-            .flat_map(|&r| listed_pids(&m.geometry[r]))
+            .filter_map(|&r| m.geometry.get(r))
+            .flat_map(listed_pids)
             .collect();
         entity_pids.extend(m.guides.iter().map(|x| x.pid));
         entity_pids.extend(m.texts.iter().map(|x| x.pid));
@@ -173,16 +187,16 @@ impl<'a> Checker<'a> {
     fn links(&self) -> Result<(), String> {
         let m = self.m;
         ensure!(
-            m.definition_links.windows(2).all(|w| w[0].0 < w[1].0),
+            m.definition_links.is_sorted_by(|a, b| a.0 < b.0),
             "definition_links are not sorted by key"
         );
         let mut linked = HashSet::new();
         for &(key, i) in &m.definition_links {
             self.index(i, m.definitions.len(), || "a definition link".into())?;
             ensure!(
-                m.definitions[i]
-                    .map_index
-                    .is_none_or(|map| map == key as usize),
+                m.definitions
+                    .get(i)
+                    .is_some_and(|d| d.map_index.is_none_or(|map| map == key as usize)),
                 "definition link {key} names definition {i}, whose map index differs"
             );
             linked.insert(i);
@@ -263,7 +277,9 @@ impl<'a> Checker<'a> {
                     self.index(c as usize, run.curves.len(), || {
                         format!("run {r} edge {i}: its curve")
                     })?;
-                    members[c as usize] += 1;
+                    if let Some(n) = members.get_mut(c as usize) {
+                        *n = n.saturating_add(1);
+                    }
                 }
             }
             for (i, (curve, &held)) in run.curves.iter().zip(&members).enumerate() {
@@ -359,18 +375,19 @@ impl<'a> Checker<'a> {
                     let p = placed.get(i)?;
                     (row.slot.is_none() || p.slot.is_none()).then_some(i)
                 })
-                .filter(|&j| placed[j].pid == row.pid && taken.insert(j));
-            let Some(j) = joined else {
+                .filter(|&j| placed.get(j).is_some_and(|p| p.pid == row.pid) && taken.insert(j));
+            let Some(&p) = joined.and_then(|j| placed.get(j)) else {
                 return Err(format!("instances[{i}] is joined to no placement"));
             };
-            let p = placed[j];
             let what = || format!("instances[{i}]");
             self.defref(row.defref, what)?;
             let definition = m
                 .definition_links
                 .binary_search_by_key(&p.defref, |l| l.0)
                 .ok()
-                .map(|at| m.definitions[m.definition_links[at].1].name.as_str());
+                .and_then(|at| m.definition_links.get(at))
+                .and_then(|link| m.definitions.get(link.1))
+                .map(|d| d.name.as_str());
             ensure!(
                 row.definition.as_deref().is_none() || row.definition.as_deref() == definition,
                 "instances[{i}] names the definition {:?}, its placement {definition:?}",
@@ -388,9 +405,10 @@ impl<'a> Checker<'a> {
                 return differs("transform");
             }
             // The readers round the row's translation to five places.
-            let close =
-                |k: usize| (row.translation_m[k] - p.transform[9 + k] / crate::INCH).abs() <= 1e-5;
-            if !(0..3).all(close) {
+            let close = (row.translation_m.iter())
+                .zip(p.transform.iter().skip(9))
+                .all(|(t, x)| (t - x / crate::INCH).abs() <= 1e-5);
+            if !close {
                 return differs("translation_m");
             }
             if row.material.is_some_and(|x| x != p.material) {
@@ -470,7 +488,7 @@ impl<'a> Checker<'a> {
             self.material(d.material, what)?;
             self.layer(d.layer, what)?;
             if let Some(id) = d.edge {
-                let run = self.runs.get(&d.def_index).map(|&r| &m.geometry[r]);
+                let run = self.runs.get(&d.def_index).and_then(|&r| m.geometry.get(r));
                 ensure!(
                     run.is_some_and(|r| r.mesh.edges.iter().any(|e| e.pid == id)),
                     "{}: edge {id} is no edge of its container",
@@ -526,7 +544,14 @@ impl<'a> Checker<'a> {
             let next = self
                 .runs
                 .get(&at)
-                .and_then(|&r| self.m.geometry[r].placed.iter().find(|p| p.pid == step))
+                .and_then(|&r| {
+                    self.m
+                        .geometry
+                        .get(r)?
+                        .placed
+                        .iter()
+                        .find(|p| p.pid == step)
+                })
                 .and_then(|p| self.child(p.defref));
             at = Some(next.ok_or(step)?);
             out.push(at);
@@ -539,8 +564,9 @@ impl<'a> Checker<'a> {
     fn child(&self, defref: u32) -> Option<usize> {
         let links = &self.m.definition_links;
         let at = links.binary_search_by_key(&defref, |l| l.0).ok()?;
-        let definition = self.m.definitions.get(links[at].1)?;
-        Some(definition.map_index.unwrap_or(links[at].0 as usize))
+        let &(key, i) = links.get(at)?;
+        let definition = self.m.definitions.get(i)?;
+        Some(definition.map_index.unwrap_or(key as usize))
     }
 
     fn scenes(&self) -> Result<(), String> {
@@ -678,7 +704,7 @@ fn run_pids<'a>(
     at: Option<usize>,
     runs: &HashMap<Option<usize>, usize>,
 ) -> impl Iterator<Item = u32> + 'a {
-    let run = runs.get(&at).map(|&r| &m.geometry[r]);
+    let run = runs.get(&at).and_then(|&r| m.geometry.get(r));
     let listed = run.into_iter().flat_map(|run| {
         let vertices = run.mesh.vertex_pids.iter().copied();
         vertices.chain(listed_pids(run))

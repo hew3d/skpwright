@@ -4,6 +4,17 @@
 //! An [`Effect`] is what SketchUp was seen to do with a probe file holding
 //! the condition; `examples/probes.rs` writes those files.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -487,7 +498,8 @@ fn non_finite(out: &mut Vec<Finding>, case: Case, subject: Subject, what: &str) 
 /// The determinant of a transform's matrix in units of the product of its
 /// axis lengths, 0 for an axis of no length.
 fn flatness(t: &[f64; 13]) -> f64 {
-    let mut axes = [[0, 3, 6], [1, 4, 7], [2, 5, 8]].map(|at| at.map(|i| t[i]));
+    let [xx, yx, zx, xy, yy, zy, xz, yz, zz, ..] = *t;
+    let mut axes = [[xx, xy, xz], [yx, yy, yz], [zx, zy, zz]];
     for axis in &mut axes {
         match unit_of(*axis) {
             Some(u) => *axis = u,
@@ -649,10 +661,10 @@ impl Model {
         // not finite: the probe's was on edges, and the stream writer writes
         // a vertex only through its edges.
         let mut on_edges: Option<Vec<bool>> = None;
-        for (position, point) in points.iter().enumerate() {
+        for (position, (point, meters)) in points.iter().zip(&run.mesh.vertices).enumerate() {
             let id = self.vertex_at(Within::of(within), position);
             let subject = Subject::Owner(OwnerId::Vertex(id));
-            if !finite(&run.mesh.vertices[position]) || !finite(point) {
+            if !finite(meters) || !finite(point) {
                 let used = on_edges.get_or_insert_with(|| {
                     let mut used = vec![false; points.len()];
                     for e in &run.mesh.edges {
@@ -664,11 +676,10 @@ impl Model {
                     }
                     used
                 });
-                let case = if used[position] {
-                    Case::Vertex
-                } else {
-                    Case::Other
+                let Some(&on_edge) = used.get(position) else {
+                    continue;
                 };
+                let case = if on_edge { Case::Vertex } else { Case::Other };
                 non_finite(out, case, subject, "a vertex's point");
                 continue;
             }
@@ -876,10 +887,12 @@ impl Model {
                     ))
                 } else {
                     let mut off = None;
-                    for hole in &rings[1..] {
-                        off = outside(&rings[0], hole, budget)?;
-                        if off.is_some() {
-                            break;
+                    if let Some((face, holes)) = rings.split_first() {
+                        for hole in holes {
+                            off = outside(face, hole, budget)?;
+                            if off.is_some() {
+                                break;
+                            }
                         }
                     }
                     off.map(|off| format!("a vertex of a hole lies {off} inches outside its face"))
@@ -1009,7 +1022,8 @@ impl Model {
         };
         let mut uses: HashMap<u32, usize> = HashMap::new();
         for &v in ends.iter().flatten() {
-            *uses.entry(v).or_default() += 1;
+            let n = uses.entry(v).or_default();
+            *n = n.saturating_add(1);
         }
         let mut free: Vec<u32> = (uses.iter())
             .filter(|(_, &n)| n == 1)
@@ -1052,8 +1066,14 @@ impl Model {
             }
         }
         let (s, c) = arc.start_rad.rem_euclid(TAU).sin_cos();
-        let at: [f64; 3] =
-            std::array::from_fn(|i| arc.center[i] + arc.x_axis[i] * c + arc.y_axis[i] * s);
+        let [cx, cy, cz] = arc.center;
+        let [xx, xy, xz] = arc.x_axis;
+        let [yx, yy, yz] = arc.y_axis;
+        let at = [
+            cx + xx * c + yx * s,
+            cy + xy * c + yy * s,
+            cz + xz * c + yz * s,
+        ];
         Ok(Some((angle, norm(sub(point(start), at)))))
     }
 
@@ -1670,7 +1690,7 @@ fn dictionaries_finite(set: &[crate::Dictionary], budget: &Budget) -> Result<boo
             }
         }
         if depth <= crate::MAX_NESTING {
-            open.extend(d.children.iter().map(|c| (c, depth + 1)));
+            open.extend(d.children.iter().map(|c| (c, depth.saturating_add(1))));
         }
     }
     Ok(true)
@@ -1786,24 +1806,53 @@ fn unit_of(a: [f64; 3]) -> Option<[f64; 3]> {
 
 /// A projection of a face's plane onto the coordinate plane its normal is
 /// most nearly square to.
-struct Flat([usize; 2]);
+enum Flat {
+    Xy,
+    Zx,
+    Yz,
+}
 
 impl Flat {
     fn along(normal: [f64; 3]) -> Flat {
         let [x, y, z] = normal.map(f64::abs);
-        Flat(if z >= x && z >= y {
-            [0, 1]
+        if z >= x && z >= y {
+            Flat::Xy
         } else if y >= x {
-            [2, 0]
+            Flat::Zx
         } else {
-            [1, 2]
-        })
+            Flat::Yz
+        }
     }
 
     fn ring(&self, points: &[[f64; 3]]) -> Vec<[f64; 2]> {
-        let [u, v] = self.0;
-        points.iter().map(|p| [p[u], p[v]]).collect()
+        match self {
+            Flat::Xy => points.iter().map(|&[x, y, _]| [x, y]).collect(),
+            Flat::Zx => points.iter().map(|&[x, _, z]| [z, x]).collect(),
+            Flat::Yz => points.iter().map(|&[_, y, z]| [y, z]).collect(),
+        }
     }
+}
+
+/// An axis of a [`Flat`] projection.
+#[derive(Clone, Copy)]
+enum Axis {
+    First,
+    Second,
+}
+
+impl Axis {
+    fn of(self, [first, second]: [f64; 2]) -> f64 {
+        match self {
+            Axis::First => first,
+            Axis::Second => second,
+        }
+    }
+}
+
+/// The edges of the closed ring through `points`, as their two ends.
+fn closed_edges(points: &[[f64; 2]]) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + '_ {
+    let next = points.iter().cycle().skip(1);
+    points.iter().zip(next).map(|(&a, &b)| (a, b))
 }
 
 /// The signed distance of `p` from the line through `a` and `b`, 0 when
@@ -1842,27 +1891,30 @@ fn depth(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2]) -> f64 {
 fn crossing(rings: &[Vec<[f64; 2]>], between: bool, budget: &Budget) -> Result<Option<f64>, Error> {
     struct Segment {
         ring: usize,
+        /// The number of edges of the ring.
+        of: usize,
         k: usize,
         a: [f64; 2],
         b: [f64; 2],
     }
     let shortest = if between { 1 } else { 4 };
-    if rings.len() < 1 + usize::from(between) || rings.iter().all(|r| r.len() < shortest) {
+    let least = if between { 2 } else { 1 };
+    if rings.len() < least || rings.iter().all(|r| r.len() < shortest) {
         return Ok(None);
     }
-    let lo = |s: &Segment, i: usize| s.a[i].min(s.b[i]);
-    let hi = |s: &Segment, i: usize| s.a[i].max(s.b[i]);
+    let lo = |s: &Segment, i: Axis| i.of(s.a).min(i.of(s.b));
+    let hi = |s: &Segment, i: Axis| i.of(s.a).max(i.of(s.b));
     let mut segments: Vec<Segment> = Vec::new();
     for (ring, points) in rings.iter().enumerate() {
-        for (k, &a) in points.iter().enumerate() {
-            let b = points[(k + 1) % points.len()];
-            segments.push(Segment { ring, k, a, b });
+        for (k, (a, b)) in closed_edges(points).enumerate() {
+            let of = points.len();
+            segments.push(Segment { ring, of, k, a, b });
         }
     }
     // The sweep runs along the axis on which the segments overlap least:
     // the sum of their spans over the span of all of them, which is the
     // average number of segments open at a point of the sweep.
-    let crowding = |i: usize| {
+    let crowding = |i: Axis| {
         let spans: f64 = segments.iter().map(|s| hi(s, i) - lo(s, i)).sum();
         let all = segments.iter().map(|s| hi(s, i)).fold(f64::MIN, f64::max)
             - segments.iter().map(|s| lo(s, i)).fold(f64::MAX, f64::min);
@@ -1872,24 +1924,22 @@ fn crossing(rings: &[Vec<[f64; 2]>], between: bool, budget: &Budget) -> Result<O
             f64::INFINITY
         }
     };
-    let (x, y) = if crowding(1) < crowding(0) {
-        (1, 0)
+    let (x, y) = if crowding(Axis::Second) < crowding(Axis::First) {
+        (Axis::Second, Axis::First)
     } else {
-        (0, 1)
+        (Axis::First, Axis::Second)
     };
     segments.sort_by(|s, t| lo(s, x).total_cmp(&lo(t, x)));
-    let mut active: Vec<usize> = Vec::new();
-    for (i, s) in segments.iter().enumerate() {
+    let mut active: Vec<&Segment> = Vec::new();
+    for s in &segments {
         budget.charge(active.len().saturating_add(1))?;
-        active.retain(|&j| hi(&segments[j], x) >= lo(s, x));
-        for &j in &active {
-            let t = &segments[j];
+        active.retain(|t| hi(t, x) >= lo(s, x));
+        for &t in &active {
             let skip = if between {
                 (s.ring == 0) == (t.ring == 0)
             } else {
-                let n = rings[s.ring].len();
                 let apart = s.k.abs_diff(t.k);
-                s.ring != t.ring || apart == 1 || apart + 1 == n
+                s.ring != t.ring || apart == 1 || apart.saturating_add(1) == s.of
             };
             if skip || lo(s, y) > hi(t, y) || lo(t, y) > hi(s, y) {
                 continue;
@@ -1899,7 +1949,7 @@ fn crossing(rings: &[Vec<[f64; 2]>], between: bool, budget: &Budget) -> Result<O
                 return Ok(Some(d));
             }
         }
-        active.push(i);
+        active.push(s);
     }
     Ok(None)
 }
@@ -1914,8 +1964,7 @@ fn outside(outer: &[[f64; 2]], hole: &[[f64; 2]], budget: &Budget) -> Result<Opt
         budget.charge(outer.len())?;
         let mut inside = false;
         let mut near = f64::INFINITY;
-        for (k, &a) in outer.iter().enumerate() {
-            let b = outer[(k + 1) % outer.len()];
+        for (a, b) in closed_edges(outer) {
             near = near.min(segment_distance(p, a, b));
             if (a[1] > p[1]) != (b[1] > p[1]) {
                 let x = a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1]);

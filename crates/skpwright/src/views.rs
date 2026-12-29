@@ -4,6 +4,17 @@
 //! borrowed from the model, not from the view. A reference the file holds
 //! that names nothing reads as `None`, or as the default layer.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::sync::LazyLock;
 
 use crate::handles::Container;
@@ -90,7 +101,8 @@ impl Model {
     pub(crate) fn definition_of_ref(&self, defref: u32) -> Option<DefinitionId> {
         let links = &self.raw.definition_links;
         let at = links.binary_search_by_key(&defref, |l| l.0).ok()?;
-        self.tables.definitions.id(links[at].1).map(DefinitionId)
+        let definition = links.get(at)?.1;
+        self.tables.definitions.id(definition).map(DefinitionId)
     }
 
     /// The definition with a raw map index, as a run or an annotation names
@@ -489,7 +501,7 @@ impl<'a> LayerRef<'a> {
         let raw = &self.model.raw;
         let at = raw.keyed(Keyed::LayerLineStyle, self.position)?;
         let held = raw.features.layer_line_styles.get(at);
-        held.map(|p| p.1 as u32)
+        held.and_then(|p| u32::try_from(p.1).ok())
     }
 
     /// The page behavior, 0 by default.
@@ -638,7 +650,9 @@ impl<'a> DefinitionRef<'a> {
             .filter_map(|&(run, at)| {
                 let rank = match model.tables.owner(run)? {
                     Entities::Root => 0,
-                    Entities::Definition(d) => 1 + model.tables.definitions.position(d.0)?,
+                    Entities::Definition(d) => {
+                        model.tables.definitions.position(d.0)?.saturating_add(1)
+                    }
                 };
                 Some((rank, run, at))
             })

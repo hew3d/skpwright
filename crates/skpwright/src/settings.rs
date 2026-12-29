@@ -4,6 +4,17 @@
 //! for the 2026 ones). Both readers fill the same structs, and
 //! `tests/archive_read.rs` holds every converted corpus file to its original.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::features::RenderHatch;
 use crate::stream_build::inch;
 use crate::twin::{CameraTwins, FogTwins, Length, Twin};
@@ -89,12 +100,16 @@ impl Camera {
         description: String,
     ) -> Option<Camera> {
         let f = |o: usize| -> Option<f64> {
-            Some(f64::from_le_bytes(d.get(o..o + 8)?.try_into().ok()?))
+            Some(f64::from_le_bytes(
+                d.get(o..o.saturating_add(8))?.try_into().ok()?,
+            ))
         };
-        let v3 = |o: usize| -> Option<[f64; 3]> { Some([f(o)?, f(o + 8)?, f(o + 16)?]) };
+        let v3 = |o: usize| -> Option<[f64; 3]> {
+            Some([f(o)?, f(o.saturating_add(8))?, f(o.saturating_add(16))?])
+        };
         let m = |v: [f64; 3]| [v[0] / INCH, v[1] / INCH, v[2] / INCH];
-        let (eye, target) = (v3(body)?, v3(body + 24)?);
-        let parallel_height = f(body + 97)?;
+        let (eye, target) = (v3(body)?, v3(body.saturating_add(24))?);
+        let parallel_height = f(body.saturating_add(97))?;
         let (eye_m, target_m) = (m(eye), m(target));
         let parallel_height_m = parallel_height / INCH;
         Some(Camera {
@@ -105,16 +120,16 @@ impl Camera {
             ),
             eye_m,
             target_m,
-            up: v3(body + 48)?,
-            perspective: *d.get(body + 88)? != 0,
-            fov_deg: f(body + 89)?,
+            up: v3(body.saturating_add(48))?,
+            perspective: *d.get(body.saturating_add(88))? != 0,
+            fov_deg: f(body.saturating_add(89))?,
             parallel_height_m,
-            two_point_perspective: *d.get(tail + 8)? != 0,
+            two_point_perspective: *d.get(tail.saturating_add(8))? != 0,
             description,
-            undecoded: [f(body + 72)?, f(body + 80)?],
-            aspect_ratio: f(body + 129)?,
-            scale_2d: f(tail + 9)?,
-            offset_2d: [f(tail + 17)?, f(tail + 25)?],
+            undecoded: [f(body.saturating_add(72))?, f(body.saturating_add(80))?],
+            aspect_ratio: f(body.saturating_add(129))?,
+            scale_2d: f(tail.saturating_add(9))?,
+            offset_2d: [f(tail.saturating_add(17))?, f(tail.saturating_add(25))?],
             image_width: f(tail)?,
         })
     }
@@ -217,6 +232,12 @@ pub(crate) enum RoValue {
     F32(f32),
 }
 
+/// The low 32 bits of a value the XML writes as a signed integer: a colour
+/// with its top bit set is stored negative.
+fn low32(x: i64) -> Option<u32> {
+    u32::try_from(x & 0xFFFF_FFFF).ok()
+}
+
 impl RoValue {
     /// Decode raw little-endian bytes of the field's kind; `None` when the
     /// width does not match.
@@ -236,8 +257,8 @@ impl RoValue {
         let t = text.trim();
         Some(match kind {
             RoKind::Bool => RoValue::Bool(t.parse::<i64>().ok()? != 0),
-            RoKind::U32 => RoValue::U32(t.parse::<i64>().ok()? as u32),
-            RoKind::Rgba => RoValue::Rgba((t.parse::<i64>().ok()? as u32).to_le_bytes()),
+            RoKind::U32 => RoValue::U32(low32(t.parse::<i64>().ok()?)?),
+            RoKind::Rgba => RoValue::Rgba(low32(t.parse::<i64>().ok()?)?.to_le_bytes()),
             RoKind::F64 => RoValue::F64(t.parse::<f64>().ok()?),
             RoKind::F32 => RoValue::F32(t.parse::<f32>().ok()?),
         })
@@ -556,6 +577,8 @@ impl RenderingOptions {
     /// textures, edges and profiles on — which a written file takes where
     /// the model gives none (the derived `Default`, all zero, is a
     /// wireframe without edges).
+    // bound: the default document's block is a fixed literal that decodes.
+    #[allow(clippy::expect_used)]
     pub fn sketchup_default() -> RenderingOptions {
         RenderingOptions::from_2017(&crate::stream_build::rendering_block(), 0)
             .expect("the default document's block decodes")
@@ -566,12 +589,12 @@ impl RenderingOptions {
         let mut ro = RenderingOptions::default();
         for f in RO_FIELDS {
             let Some(off) = f.off17 else { continue };
-            let v = RoValue::decode(f.kind, d.get(base + off..)?)?;
+            let v = RoValue::decode(f.kind, d.get(base.saturating_add(off)..)?)?;
             ro.set(f.name, v);
         }
         // A style that displays its edges another way stores 2 here.
         if let Some(RoValue::U32(m)) = d
-            .get(base + 7..)
+            .get(base.saturating_add(7)..)
             .and_then(|b| RoValue::decode(RoKind::U32, b))
         {
             ro.edges_mode = (m > 1).then_some(m);
@@ -805,7 +828,7 @@ impl Units {
         use crate::AttrValue::*;
         let mut u = Units::default();
         let int = |v: &crate::AttrValue| match v {
-            Int(x) => Some(*x as u32),
+            Int(x) => Some(x.cast_unsigned()),
             Bool(b) => Some(*b as u32),
             F64(_) => None,
         };

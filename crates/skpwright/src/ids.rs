@@ -2,6 +2,17 @@
 //! own before anything is made to refer to it, and the ids of the objects
 //! that are not entities.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{HashMap, HashSet};
 
 use crate::carried::{watermark_print, Print};
@@ -46,10 +57,10 @@ pub struct ObjectIds {
 }
 
 fn keyed<T: Copy + Default>(list: &[(usize, T)], at: usize) -> T {
-    match list.binary_search_by_key(&at, |x| x.0) {
-        Ok(i) => list[i].1,
-        Err(_) => T::default(),
-    }
+    let found = list.binary_search_by_key(&at, |x| x.0).ok();
+    found
+        .and_then(|i| list.get(i))
+        .map_or_else(T::default, |x| x.1)
 }
 
 impl ObjectIds {
@@ -226,10 +237,8 @@ impl<'m> Claims<'m> {
     /// The layer's own id and its color material's.
     pub(crate) fn layer(&self, at: usize) -> [Claim; 2] {
         let (held, kept) = (self.held.layer(at), self.kept.layer(at));
-        [0, 1].map(|k| Claim {
-            held: held[k],
-            kept: kept[k],
-        })
+        let ([own, color], [kept_own, kept_color]) = (held, kept);
+        [(own, kept_own), (color, kept_color)].map(|(held, kept)| Claim { held, kept })
     }
 
     pub(crate) fn watermark(&self, watermark: &Watermark) -> Claim {
@@ -281,6 +290,17 @@ fn own_pids(m: &RawModel) -> impl Iterator<Item = u32> + '_ {
         .chain(m.radial_dimensions.iter().map(|x| x.pid))
         .chain(m.features.snaps.iter().map(|x| x.pid))
         .chain(results.map(|x| x.pid))
+}
+
+/// The map of one of the two spaces of ids: the vertices', or the other
+/// entities'.
+fn space_mut<T>(spaces: &mut [T; 2], vertex: bool) -> &mut T {
+    let [others, vertices] = spaces;
+    if vertex {
+        vertices
+    } else {
+        others
+    }
 }
 
 /// What has a persistent id, by position in the raw lists.
@@ -371,7 +391,9 @@ pub(crate) fn written_places(m: &RawModel) -> Vec<usize> {
     let mut places = vec![usize::MAX; m.definitions.len()];
     if let Ok(written) = definition_order(m) {
         for (place, at) in written.into_iter().enumerate() {
-            places[at] = place;
+            if let Some(to) = places.get_mut(at) {
+                *to = place;
+            }
         }
     }
     places
@@ -397,11 +419,12 @@ fn no_pid_left() -> Error {
 fn count(m: &RawModel) -> Pids {
     let mut pids = Pids::default();
     let vertices = m.geometry.iter().flat_map(|r| &r.mesh.vertex_pids);
-    let all = own_pids(m).map(|id| (0, id));
-    for (space, id) in all.chain(vertices.map(|&id| (1, id))) {
+    let all = own_pids(m).map(|id| (false, id));
+    for (vertex, id) in all.chain(vertices.map(|&id| (true, id))) {
         if id != 0 {
             pids.greatest = pids.greatest.max(id);
-            *pids.held[space].entry(id).or_insert(0) += 1;
+            let n = space_mut(&mut pids.held, vertex).entry(id).or_insert(0);
+            *n = n.saturating_add(1);
         }
     }
     // A new entity takes no id of an object that is not one, nor of an edge
@@ -440,7 +463,7 @@ impl Model {
     /// `Limit` unless `n` new entities can get ids, for a call that changes
     /// the model before it asks for the last of them.
     pub(crate) fn check_pids(&mut self, n: u32) -> Result<(), Error> {
-        let left = u32::MAX - self.pids().greatest;
+        let left = u32::MAX.saturating_sub(self.pids().greatest);
         if left < n {
             return Err(no_pid_left());
         }
@@ -453,8 +476,9 @@ impl Model {
     /// entity names the new one.
     pub(crate) fn ensure_own_pid(&mut self, id: EntityId) -> Result<u32, Error> {
         let old = self.pid_of(id)?;
-        let space = usize::from(matches!(id, EntityId::Vertex(_)));
-        if old != 0 && self.pids().held[space].get(&old).is_some_and(|&n| n == 1) {
+        let vertex = matches!(id, EntityId::Vertex(_));
+        if old != 0 && (space_mut(&mut self.pids().held, vertex).get(&old)).is_some_and(|&n| n == 1)
+        {
             return Ok(old);
         }
         self.renew_pid(id)
@@ -646,10 +670,13 @@ impl Model {
         let mut renew = Vec::new();
         let mut held: [HashMap<u32, Vec<(usize, Holder)>>; 2] = Default::default();
         for (n, holder) in holders(m).enumerate() {
-            let space = usize::from(matches!(holder, Holder::Entity(Owner::Vertex(..))));
+            let vertex = matches!(holder, Holder::Entity(Owner::Vertex(..)));
             match holder.pid(m) {
                 Some(0) => renew.push((n, holder, 0)),
-                Some(pid) => held[space].entry(pid).or_default().push((n, holder)),
+                Some(pid) => space_mut(&mut held, vertex)
+                    .entry(pid)
+                    .or_default()
+                    .push((n, holder)),
                 None => {}
             }
         }
@@ -664,7 +691,9 @@ impl Model {
                     let mut listed = shared.iter().map(|x| x.1);
                     listed.find(|h| !matches!(h, Holder::Entity(_)))
                 };
-                let keeper = keeper.unwrap_or(shared[0].1);
+                let Some(keeper) = keeper.or_else(|| shared.first().map(|x| x.1)) else {
+                    continue;
+                };
                 let others = shared.iter().filter(|x| x.1 != keeper);
                 renew.extend(others.map(|&(n, h)| (n, h, pid)));
             }
@@ -672,7 +701,7 @@ impl Model {
         // The new ids follow the order of the lists.
         renew.sort_unstable_by_key(|x| x.0);
         let named = named_ids(m);
-        let mut changed = 0;
+        let mut changed = 0usize;
         for (_, holder, old) in renew {
             let entity = match holder {
                 Holder::Entity(owner) if named.contains(&old) => self.entity_of(owner),
@@ -683,7 +712,9 @@ impl Model {
                 None => self.next_pid().inspect(|&new| {
                     if let Holder::Entity(Owner::Instance(r, i)) = holder {
                         if let Some(row) = self.tables.row(r, i) {
-                            self.raw.instances[row].pid = new;
+                            if let Some(instance) = self.raw.instances.get_mut(row) {
+                                instance.pid = new;
+                            }
                         }
                     }
                     match holder {
@@ -701,7 +732,7 @@ impl Model {
                 // A carried record of the file might name the old id (D8).
                 self.raw.carried.unrecognized.renew();
             }
-            changed += 1;
+            changed = changed.saturating_add(1);
         }
         if changed != 0 {
             self.changed = true;
@@ -777,12 +808,12 @@ impl Model {
         let within = self.entities_of(id).ok_or_else(missing)?;
         let owner = self.raw_owner(OwnerId::from(id)).ok_or_else(missing)?;
         let old = self.pid_of(id)?;
-        let space = usize::from(matches!(id, EntityId::Vertex(_)));
+        let vertex = matches!(id, EntityId::Vertex(_));
         // What names the entity is found while it still has the old id.
         let named = (old != 0).then(|| self.references(id, within, owner, old));
         let new = self.next_pid()?;
-        if let Some(n) = self.pids().held[space].get_mut(&old) {
-            *n -= 1;
+        if let Some(n) = space_mut(&mut self.pids().held, vertex).get_mut(&old) {
+            *n = n.saturating_sub(1);
         }
         // An instance's row mirrors its id.
         let row = match id {
@@ -790,7 +821,9 @@ impl Model {
             _ => None,
         };
         if let Some(row) = row {
-            self.raw.instances[row].pid = new;
+            if let Some(instance) = self.raw.instances.get_mut(row) {
+                instance.pid = new;
+            }
         }
         self.carry_id(owner, |m| {
             *pid_mut(&mut m.raw, owner).ok_or_else(missing)? = new;
@@ -863,8 +896,8 @@ impl Model {
                 for (n, &step) in path.iter().enumerate() {
                     let placed = self.run(container).and_then(|r| {
                         // Id 0 names nothing.
-                        let at = r.placed.iter().position(|p| step != 0 && p.pid == step)?;
-                        Some((at, &r.placed[at]))
+                        let mut placed = r.placed.iter().enumerate();
+                        placed.find(|(_, p)| step != 0 && p.pid == step)
                     });
                     let child = placed.and_then(|(at, p)| {
                         let run = self.tables.run(container)?;
@@ -947,13 +980,18 @@ impl Named {
             run.relationships.extend(renamed);
         }
         for i in self.radials {
-            m.radial_dimensions[i].edge = Some(new);
+            if let Some(radial) = m.radial_dimensions.get_mut(i) {
+                radial.edge = Some(new);
+            }
         }
         for end in self.anchors {
-            let anchor: &mut Anchor = match end.at {
-                At::Text(i) => &mut m.texts[i].anchor,
-                At::Start(i) => &mut m.dimensions[i].start,
-                At::End(i) => &mut m.dimensions[i].end,
+            let anchor: Option<&mut Anchor> = match end.at {
+                At::Text(i) => m.texts.get_mut(i).map(|x| &mut x.anchor),
+                At::Start(i) => m.dimensions.get_mut(i).map(|x| &mut x.start),
+                At::End(i) => m.dimensions.get_mut(i).map(|x| &mut x.end),
+            };
+            let Some(anchor) = anchor else {
+                continue;
             };
             let (entity, path) = if end.second {
                 (&mut anchor.second, &mut anchor.second_path)
@@ -964,7 +1002,9 @@ impl Named {
                 *entity = Some(new);
             }
             for n in end.steps {
-                path[n] = new;
+                if let Some(step) = path.get_mut(n) {
+                    *step = new;
+                }
             }
         }
     }

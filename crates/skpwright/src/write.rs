@@ -179,6 +179,16 @@ fn archive_target(model: &RawModel, release: Release) -> crate::ArchiveTarget {
 impl Built {
     /// A document opened from bytes: nothing was built, so no extra notes
     /// and no env.
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn opened(inner: Inner) -> Built {
         Built {
             inner,

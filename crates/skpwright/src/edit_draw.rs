@@ -504,7 +504,10 @@ impl Model {
         let run = self.run_of_container(within)?;
         let (count, numbers) = self.section_numbers(run);
         let (count, highest) = (*count, numbers.keys().next_back().copied().unwrap_or(0));
-        let n = highest.max(count as u64) + 1;
+        // The next number, or no plane: past u64::MAX no unused name is left.
+        let Some(n) = highest.max(count as u64).checked_add(1) else {
+            return Err(Error::limit("no section plane name is left".into()));
+        };
         let held = SectionPlane {
             pid: self.next_pid()?,
             plane,

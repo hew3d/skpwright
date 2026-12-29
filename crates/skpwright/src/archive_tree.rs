@@ -6,7 +6,19 @@
 //! verbatim, which keeps a re-serialized tree byte-identical to the
 //! `model.dat` it was parsed from whatever the reader knows.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::budget::Budget;
+use crate::extract::le_bytes;
 use crate::model::Error;
 use crate::{Note, NoteKind};
 
@@ -82,14 +94,15 @@ impl Record {
         let mut out = Vec::new();
         let mut o = 0usize;
         while o < data.len() {
-            let head = data.get(o..o + 6)?;
-            let tag = u16::from_le_bytes([head[0], head[1]]);
-            let len = u32::from_le_bytes([head[2], head[3], head[4], head[5]]) as usize;
-            let body = (o + 6).checked_add(len).and_then(|e| data.get(o + 6..e))?;
+            let [t0, t1, l0, l1, l2, l3] = le_bytes::<6>(data, o)?;
+            let tag = u16::from_le_bytes([t0, t1]);
+            let len = u32::from_le_bytes([l0, l1, l2, l3]) as usize;
+            let start = o.saturating_add(6);
+            let body = data.get(start..)?.get(..len)?;
             budget.charge(1).ok()?;
             budget.reserve_of::<(Record, (u16, &[u8]))>(1).ok()?;
             out.push((tag, body));
-            o += 6 + len;
+            o = start.saturating_add(len);
         }
         Some(out)
     }
@@ -133,7 +146,7 @@ impl Record {
                 tag,
                 parts
                     .into_iter()
-                    .map(|(t, p)| Record::parse(t, p, depth + 1, notes, budget))
+                    .map(|(t, p)| Record::parse(t, p, depth.saturating_add(1), notes, budget))
                     .collect(),
             ),
             None => {
@@ -156,14 +169,15 @@ impl Record {
         let mut pending: Vec<(&Record, usize)> = vec![(self, depth)];
         while let Some((rec, depth)) = pending.pop() {
             // The indentation, a value of 32 bytes at most and the rest.
-            if budget.copy(depth * 2 + 80).is_err() {
+            let indent = depth.saturating_mul(2);
+            if budget.copy(indent.saturating_add(80)).is_err() {
                 return;
             }
-            let _ = write!(out, "{:width$}{:#06x}", "", rec.tag, width = depth * 2);
+            let _ = write!(out, "{:indent$}{:#06x}", "", rec.tag);
             match &rec.body {
                 Body::Kids(kids) => {
                     let _ = writeln!(out, " {{{} records}}", kids.len());
-                    pending.extend(kids.iter().rev().map(|k| (k, depth + 1)));
+                    pending.extend(kids.iter().rev().map(|k| (k, depth.saturating_add(1))));
                 }
                 Body::Leaf(bytes) if bytes.is_empty() => {
                     let _ = writeln!(out, " empty");
@@ -234,11 +248,16 @@ impl Record {
     pub fn payload_len(&self) -> usize {
         match &self.body {
             Body::Leaf(b) => b.len(),
-            Body::Kids(k) => k.iter().map(|r| 6 + r.payload_len()).sum(),
+            Body::Kids(k) => k.iter().fold(0, |n, r| {
+                n.saturating_add(r.payload_len()).saturating_add(6)
+            }),
         }
     }
 
     /// Append `tag | length | payload` to `out`.
+    // bound: `zip::write_archive` refuses an entry over `u32::MAX` bytes, so
+    // no truncated length reaches a file
+    #[allow(clippy::cast_possible_truncation)]
     pub fn write_into(&self, out: &mut Vec<u8>) {
         out.extend(self.tag.to_le_bytes());
         out.extend((self.payload_len() as u32).to_le_bytes());
@@ -258,7 +277,7 @@ impl Record {
 
     /// The record with its header, as bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(6 + self.payload_len());
+        let mut out = Vec::with_capacity(self.payload_len().saturating_add(6));
         self.write_into(&mut out);
         out
     }
@@ -338,7 +357,7 @@ impl Record {
         };
         let before = kids.len();
         kids.retain(|r| r.tag != tag);
-        before - kids.len()
+        before.saturating_sub(kids.len())
     }
 
     /// Leaf bytes (`None` for a container).
@@ -425,7 +444,8 @@ impl Record {
             while v.len() > 1 && v.last() == Some(&0) {
                 v.pop();
             }
-            b.push(v.len() as u8);
+            let [width, ..] = v.len().to_le_bytes();
+            b.push(width);
             b.extend(v);
         }
         Record::leaf(tag, b)
@@ -434,15 +454,15 @@ impl Record {
     /// Decode a packed id list.
     pub fn ids(&self) -> Vec<u64> {
         let mut out = Vec::new();
-        let Some(b) = self.bytes() else { return out };
-        let mut o = 0;
-        while o < b.len() {
-            let w = b[o] as usize;
-            let Some(v) = b.get(o + 1..o + 1 + w) else {
+        let Some(mut b) = self.bytes() else {
+            return out;
+        };
+        while let Some((&w, rest)) = b.split_first() {
+            let Some((v, rest)) = rest.split_at_checked(w as usize) else {
                 break;
             };
             out.push(v.iter().rev().fold(0u64, |a, &x| (a << 8) | x as u64));
-            o += 1 + w;
+            b = rest;
         }
         out
     }

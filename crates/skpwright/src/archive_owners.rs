@@ -5,6 +5,17 @@
 //! dictionaries in the entity base `0x05dc > 0x05dd`, which leads the
 //! record and has no id for the settings that are not listed entities.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{HashMap, HashSet};
 
 use crate::archive_read::{attrs_of, entity_id, owned_dictionaries, Dicts, Node, Rec};
@@ -141,8 +152,8 @@ fn folders(
             continue;
         }
         add(Owner::LayerFolder(*next), Some(r));
-        *next += 1;
-        folders(&f, depth + 1, next, add);
+        *next = next.saturating_add(1);
+        folders(&f, depth.saturating_add(1), next, add);
     }
 }
 
@@ -260,7 +271,7 @@ pub(crate) fn write(
     top: &mut Record,
     attrs: &mut dyn FnMut(Owner) -> Option<Record>,
 ) -> usize {
-    let mut lost = 0;
+    let mut lost = 0usize;
     let mut seen = HashSet::new();
     let owners = model.dictionaries.iter().map(|a| a.owner);
     let mut places = Places::default();
@@ -268,7 +279,7 @@ pub(crate) fn write(
         let Some(a) = attrs(owner) else { continue };
         match locate(top, owner, &mut places) {
             Some(r) => attach(r, a),
-            None => lost += 1,
+            None => lost = lost.saturating_add(1),
         }
     }
     lost

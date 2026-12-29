@@ -2,6 +2,17 @@
 //! classifications and the post-2017 kinds), the attribute dictionaries and
 //! the model-wide settings.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 
 use crate::index::{Keyed, Kind, Place};
@@ -453,7 +464,8 @@ impl Model {
             return Vec::new();
         };
         let held = self.raw.dictionaries_of(owner).iter();
-        held.flat_map(|&at| &self.raw.dictionaries[at].dictionaries)
+        held.filter_map(|&at| self.raw.dictionaries.get(at))
+            .flat_map(|d| &d.dictionaries)
             .collect()
     }
 
@@ -468,7 +480,7 @@ impl Model {
         };
         let rank = match within {
             Entities::Root => 0,
-            Entities::Definition(d) => 1 + self.tables.definitions.position(d.0)?,
+            Entities::Definition(d) => self.tables.definitions.position(d.0)?.saturating_add(1),
         };
         let id = self.entity_at(within, p.kind, p.position)?;
         Some(((rank, p.kind, p.position), id))
@@ -499,8 +511,10 @@ impl Model {
             let first = own.or_else(|| {
                 let order = order.get_or_insert_with(|| crate::ids::written_places(&self.raw));
                 // A definition's rank is one past its position.
-                held.iter()
-                    .min_by_key(|h| (order.get(h.0 .0 - 1).copied(), h.0))
+                held.iter().min_by_key(|h| {
+                    let rank = h.0 .0.checked_sub(1);
+                    (rank.and_then(|r| order.get(r)).copied(), h.0)
+                })
             });
             Some((pid, first?.1))
         });

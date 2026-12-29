@@ -1,5 +1,16 @@
 //! The public [`Model`]: a [`RawModel`] behind accessors.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::path::Path;
 
 use crate::budget::{read_file, Budget};

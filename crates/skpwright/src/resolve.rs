@@ -9,6 +9,17 @@
 //!
 //! Port of `_resolve_refs` in `tools/skpwalk.py`.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 
 use crate::budget::Budget;
@@ -76,7 +87,7 @@ fn vote(map: &[Slot], objs: &[Child], budget: &Budget) -> Option<Resolution> {
             Entity::EdgeUse { .. } => 2,
             _ => 0,
         };
-        budget.charge(1 + names).ok()?;
+        budget.charge(names.saturating_add(1)).ok()?;
         budget.reserve_of::<usize>(1).ok()?;
         budget
             .reserve_of::<(usize, (usize, &'static str))>(names)
@@ -123,7 +134,7 @@ fn vote(map: &[Slot], objs: &[Child], budget: &Budget) -> Option<Resolution> {
     }
 
     // pool positions by class (0-based over map[1..], matching the Python slice).
-    let slice = &pool[1.min(pool.len())..];
+    let slice = pool.get(1..).unwrap_or(&[]);
     budget.charge(slice.len()).ok()?;
     budget.reserve_of::<usize>(slice.len()).ok()?;
     let mut pos_by_cls: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -157,17 +168,21 @@ fn vote(map: &[Slot], objs: &[Child], budget: &Budget) -> Option<Resolution> {
     // within the budget votes as before, bit-identical.
     const FULL_VOTE_BUDGET: usize = 2_000_000;
     const SAMPLE_VOTERS: usize = 16;
-    let work: usize = voters
-        .iter()
-        .map(|(_, t)| pos_by_cls.get(t).map_or(0, |v| v.len()))
-        .sum();
+    let work: usize = voters.iter().fold(0usize, |acc, (_, t)| {
+        acc.saturating_add(pos_by_cls.get(t).map_or(0, |v| v.len()))
+    });
+    // Whether the slot `r` names under `base` is an object of class `t`.
+    // A base that puts `r` before the pool, or past it, lands on nothing.
     let lands = |r: usize, t: &str, base: i64| -> bool {
-        let j = r as i64 - base;
-        j >= 0
-            && (j as usize) < slice.len()
-            && matches!(&slice[j as usize], Slot::Object(e) if e.class_name() == t)
+        let Some(j) = (r as i64)
+            .checked_sub(base)
+            .and_then(|j| usize::try_from(j).ok())
+        else {
+            return false;
+        };
+        matches!(slice.get(j), Some(Slot::Object(e)) if e.class_name() == t)
     };
-    let mut votes: HashMap<i64, u32> = HashMap::new();
+    let mut votes: HashMap<i64, usize> = HashMap::new();
     let mut order: Vec<i64> = Vec::new();
     let mut decided = false;
     if work > FULL_VOTE_BUDGET {
@@ -192,12 +207,12 @@ fn vote(map: &[Slot], objs: &[Child], budget: &Budget) -> Option<Resolution> {
                 .map(|(_, &v)| v)
                 .collect();
             budget
-                .charge(ks.len().saturating_mul(1 + checks.len()))
+                .charge(ks.len().saturating_mul(checks.len().saturating_add(1)))
                 .ok()?;
             let need = checks.len().div_ceil(2);
             let candidates: Vec<i64> = ks
                 .iter()
-                .map(|&k| r as i64 - k as i64)
+                .filter_map(|&k| (r as i64).checked_sub(k as i64))
                 .filter(|&b| checks.iter().filter(|(cr, ct)| lands(*cr, ct, b)).count() >= need)
                 .collect();
             if candidates.is_empty() {
@@ -208,19 +223,19 @@ fn vote(map: &[Slot], objs: &[Child], budget: &Budget) -> Option<Resolution> {
                 .charge(candidates.len().saturating_mul(voters.len()))
                 .ok()?;
             budget
-                .reserve_of::<(i64, (i64, u32), (i64, u32), i64)>(candidates.len())
+                .reserve_of::<(i64, (i64, usize), (i64, usize), i64)>(candidates.len())
                 .ok()?;
-            let mut tally: Vec<(i64, u32)> = candidates
+            let mut tally: Vec<(i64, usize)> = candidates
                 .iter()
                 .map(|&base| {
                     (
                         base,
-                        voters.iter().filter(|(r, t)| lands(*r, t, base)).count() as u32,
+                        voters.iter().filter(|(r, t)| lands(*r, t, base)).count(),
                     )
                 })
                 .collect();
             let best = tally.iter().map(|(_, n)| *n).max().unwrap_or(0);
-            if (best as usize) * 2 < voters.len() {
+            if best.saturating_mul(2) < voters.len() {
                 continue;
             }
             for (base, n) in tally.drain(..) {
@@ -236,9 +251,11 @@ fn vote(map: &[Slot], objs: &[Child], budget: &Budget) -> Option<Resolution> {
             if let Some(ks) = pos_by_cls.get(t) {
                 budget.charge(ks.len()).ok()?;
                 for &k in ks {
-                    let base = *r as i64 - k as i64;
+                    let Some(base) = (*r as i64).checked_sub(k as i64) else {
+                        continue;
+                    };
                     if let Some(n) = votes.get_mut(&base) {
-                        *n += 1;
+                        *n = n.checked_add(1)?;
                         continue;
                     }
                     budget.reserve_of::<((i64, u32), i64)>(1).ok()?;
@@ -249,31 +266,22 @@ fn vote(map: &[Slot], objs: &[Child], budget: &Budget) -> Option<Resolution> {
         }
     }
     // pick max votes; ties resolve to the earliest-inserted base (Counter parity).
-    let base = if order.is_empty() {
-        None
-    } else {
-        let mut best = order[0];
-        for &b in &order[1..] {
-            if votes[&b] > votes[&best] {
-                best = b;
+    let base = order.split_first().map(|(&first, rest)| {
+        let mut best = first;
+        for &b in rest {
+            if let (Some(vb), Some(vbest)) = (votes.get(&b), votes.get(&best)) {
+                if vb > vbest {
+                    best = b;
+                }
             }
         }
-        Some(best)
-    };
+        best
+    });
 
     let mut satisfied = 0usize;
     if let Some(base) = base {
         budget.charge(cons.len()).ok()?;
-        for (r, t) in &cons {
-            let j = *r as i64 - base;
-            if j >= 0 && (j as usize) < slice.len() {
-                if let Slot::Object(e) = &slice[j as usize] {
-                    if e.class_name() == *t {
-                        satisfied += 1;
-                    }
-                }
-            }
-        }
+        satisfied = cons.iter().filter(|(r, t)| lands(*r, t, base)).count();
     }
     Some(Resolution {
         satisfied,

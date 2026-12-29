@@ -1,7 +1,8 @@
 //! The releases of both containers: 3 to 8 and 2013 to 2020 of the
 //! `CArchive` container (SKP_FORMAT §14), 2021 to 2027 of the ZIP archive
-//! (§16.27). The layouts here are those of the `CArchive` container, and
-//! asking one of an archive release panics. One grammar
+//! (§16.27). The layouts here are those of the `CArchive` container;
+//! asking one of an archive release is a misuse, which a debug build
+//! asserts and a release build answers as release 2020. One grammar
 //! ([`crate::stream_file`]) serves every stream release it covers; what a
 //! release changes is a field the grammar reads or skips, asked of the
 //! release by name. A layout never compares releases: it asks for the
@@ -32,6 +33,16 @@ pub(crate) struct ClassVersions {
     pub rendering_options: Option<u32>,
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 impl ClassVersions {
     /// What the inventory `map` states.
     pub fn of_entries<'a>(map: impl IntoIterator<Item = (&'a str, u32)>) -> ClassVersions {
@@ -269,6 +280,16 @@ const GRAMMAR: &[Release] = &[
 
 /// The display-settings parts of the release numbered `n`
 /// ([`Release::rendering_parts`]).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn rendering_parts_of(n: u8) -> &'static [(usize, usize)] {
     match n {
         ..=3 => &[(0, 45), (56, 87), (121, 125), (129, 174)],
@@ -299,13 +320,25 @@ fn rendering_parts_of(n: u8) -> &'static [(usize, usize)] {
 
 /// The block `full` with the bytes releases after 2017 add to it,
 /// those of [`RENDERING_EXTRA`] where it holds none.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn extended(full: &[u8]) -> Vec<u8> {
     let mut out = full.to_vec();
     if out.len() < 206 {
         out.resize(206, 0);
     }
-    let have = out.len() - 206;
-    out.extend_from_slice(&RENDERING_EXTRA[have.min(RENDERING_EXTRA.len())..]);
+    let have = out.len().saturating_sub(206);
+    if let Some(rest) = RENDERING_EXTRA.get(have.min(RENDERING_EXTRA.len())..) {
+        out.extend_from_slice(rest);
+    }
     out
 }
 
@@ -413,11 +446,12 @@ impl<T> Answer for T {
 }
 
 /// Every predicate answers through [`Answer::mutated`], which passes here:
-/// a layout is a question about the stream container, and an archive
-/// release that reached one would otherwise be given a stream value.
+/// a layout is a question about the stream container. A debug build
+/// asserts it; a release build gives an archive release the answer of
+/// release 2020.
 #[inline(always)]
 fn stream_layout(rule: Rule, at: Release) {
-    assert!(
+    debug_assert!(
         at.container() == Container::Stream,
         "{rule:?} is a stream-container layout, asked of archive release {}",
         at.0
@@ -524,6 +558,16 @@ impl std::str::FromStr for Release {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 impl Release {
     /// SketchUp 3.
     pub const R3: Release = Release(3);
@@ -637,7 +681,8 @@ impl Release {
         Release::ALL
             .iter()
             .position(|&r| r == self)
-            .map_or("", |i| NAMES[i])
+            .and_then(|i| NAMES.get(i))
+            .map_or("", |n| n)
     }
 
     /// The container the release's files use.
@@ -667,7 +712,7 @@ impl Release {
             3..=8 => Release::ALL.into_iter().find(|r| u32::from(r.0) == n),
             2013..=2027 => Release::ALL
                 .into_iter()
-                .find(|r| u32::from(r.0) == n - 2000),
+                .find(|r| u32::from(r.0) == n.saturating_sub(2000)),
             _ => None,
         }
     }
@@ -779,7 +824,7 @@ impl Release {
             if self >= Release::R2017 {
                 len17
             } else {
-                len17 - 1
+                len17.saturating_sub(1)
             }
             .mutated(Rule::RunLen, self)
         }
@@ -851,7 +896,10 @@ impl Release {
     unstable_pub! {
         /// The length of the release's display-settings block (§10.7).
         fn rendering_len(self) -> usize {
-            self.rendering_parts().iter().map(|(a, b)| b - a).sum()
+            self.rendering_parts()
+                .iter()
+                .map(|(a, b)| b.saturating_sub(*a))
+                .sum()
         }
     }
 
@@ -881,9 +929,14 @@ impl Release {
         let mut out = extended(full);
         let mut at = 0;
         for &(a, b) in self.rendering_parts() {
-            let n = (b - a).min(held.len().saturating_sub(at));
-            out[a..a + n].copy_from_slice(&held[at..at + n]);
-            at += b - a;
+            let len = b.saturating_sub(a);
+            let n = len.min(held.len().saturating_sub(at));
+            let to = out.get_mut(a..a.saturating_add(n));
+            // `get_mut` and `get` give ranges of the same length.
+            if let (Some(to), Some(from)) = (to, held.get(at..at.saturating_add(n))) {
+                to.copy_from_slice(from);
+            }
+            at = at.saturating_add(len);
         }
         out
     }
@@ -1496,7 +1549,7 @@ impl Release {
     pub(crate) fn rendering_len_in(self, classes: ClassVersions) -> usize {
         self.rendering_parts_in(classes)
             .iter()
-            .map(|(a, b)| b - a)
+            .map(|(a, b)| b.saturating_sub(*a))
             .sum()
     }
 
@@ -1550,10 +1603,10 @@ impl Release {
     unstable_pub! {
         /// The release's version map without its end marker: the 2017 map
         /// with every newer release's changes applied (§14), in the order a
-        /// file lists the classes. An archive release has no version map, and
-        /// asking for one panics.
+        /// file lists the classes. An archive release has no version map; asking
+        /// for one is a misuse, which a debug build asserts.
         fn version_map(self) -> Vec<(&'static str, u32)> {
-            assert!(
+            debug_assert!(
                 self.container() == Container::Stream,
                 "release {} writes no version map",
                 self.0
@@ -1565,7 +1618,11 @@ impl Release {
                 for (class, schema) in changes.iter() {
                     let at = map.binary_search_by(|(c, _)| c.cmp(class));
                     match (at, schema) {
-                        (Ok(i), Some(s)) => map[i].1 = *s,
+                        (Ok(i), Some(s)) => {
+                            if let Some(entry) = map.get_mut(i) {
+                                entry.1 = *s;
+                            }
+                        }
                         (Ok(i), None) => {
                             map.remove(i);
                         }
@@ -1682,5 +1739,119 @@ mod tests {
             assert!(names.contains(&name), "{name} has no Rule");
         }
         assert_eq!(seen, names.len(), "a Rule has no predicate");
+    }
+
+    /// A release build does not assert the container: every layout
+    /// question has the answer of release 2020 for an archive release, as
+    /// a stream file labeled past 2020 is read.
+    #[cfg(not(debug_assertions))]
+    mod archive_releases {
+        use super::*;
+
+        macro_rules! as_2020 {
+            ($($name:ident)*) => {
+                $(
+                    #[test]
+                    fn $name() {
+                        for r in Release::ARCHIVE {
+                            assert_eq!(r.$name(), Release::R2020.$name(), "{r}");
+                        }
+                    }
+                )*
+                #[cfg(feature = "mutation")]
+                const ASKED: &[&str] = &[$(stringify!($name)),*];
+            };
+        }
+
+        as_2020! {
+            has_pids root_words texture_has_byte instance_has_guid has_schema_list
+            rendering_parts rendering_len rendering_tail_len scene_has_thumbnail
+            photo_tail_len thumbnail_run_len has_option_sets option_sets_after_axes
+            options_tail_len attribute_has_tail definition_has_extra has_view_watermarks
+            photo_has_size camera_tail_len font_tail_len has_screen_text has_styles
+            texture_image_object dib_has_quality dimension_has_font
+            dimension_has_text_position scene_has_photo drawbase_has_locked
+            instance_has_name camera_is_object has_attributes space_run_len
+            layer_has_words curve_has_ends definition_has_bits has_selected_scene
+            dimension_defaults_range scene_has_pair guide_has_tail
+            stores_dynamic_attributes camera_stores_aspect keeps_own_version
+            has_tail_count section_has_names layer_has_style has_line_styles
+            space_has_groups line_style_has_second_id group_run_len early_build
+            empty_layers_have_active view_has_aa_byte version_map
+        }
+
+        #[test]
+        fn run_len() {
+            for r in Release::ARCHIVE {
+                for len in [0, 1, 3, 15, 61, 70, usize::MAX] {
+                    assert_eq!(r.run_len(len), Release::R2020.run_len(len), "{r} {len}");
+                }
+            }
+        }
+
+        /// The class versions a file can state, none included.
+        fn inventories() -> [ClassVersions; 3] {
+            [
+                ClassVersions::of_entries([]),
+                ClassVersions::of(Release::R2020),
+                ClassVersions::of_entries([("CLayerGroup", 3), ("CRenderingOptions", 34)]),
+            ]
+        }
+
+        macro_rules! as_2020_in {
+            ($($name:ident)*) => {
+                $(
+                    #[test]
+                    fn $name() {
+                        for r in Release::ARCHIVE {
+                            for c in inventories() {
+                                assert_eq!(r.$name(c), Release::R2020.$name(c), "{r} {c:?}");
+                            }
+                        }
+                    }
+                )*
+            };
+        }
+
+        as_2020_in! {
+            space_has_groups_in group_run_len_in early_build_in rendering_parts_in
+            rendering_len_in view_has_aa_byte_in
+        }
+
+        #[test]
+        fn rendering_of() {
+            let full: Vec<u8> = (0..=u8::MAX).take(213).collect();
+            for r in Release::ARCHIVE {
+                assert_eq!(
+                    r.rendering_of(&full),
+                    Release::R2020.rendering_of(&full),
+                    "{r}"
+                );
+            }
+        }
+
+        #[test]
+        fn rendering_in() {
+            let full: Vec<u8> = (0..=u8::MAX).take(213).collect();
+            for r in Release::ARCHIVE {
+                for held in [&full[..], &full[..1], &[]] {
+                    assert_eq!(
+                        r.rendering_in(held, &full),
+                        Release::R2020.rendering_in(held, &full),
+                        "{r}"
+                    );
+                }
+            }
+        }
+
+        /// No predicate is left out of the list above.
+        #[cfg(feature = "mutation")]
+        #[test]
+        fn every_rule_is_asked() {
+            for rule in Rule::ALL {
+                let name = rule.name();
+                assert!(name == "run_len" || ASKED.contains(&name), "{name}");
+            }
+        }
     }
 }

@@ -11,6 +11,17 @@
 //! ```
 //! Port of `parse_header` / `object_stream_start` in the Python reference.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::carchive::decode_utf16le;
 
 pub struct Header {
@@ -24,15 +35,13 @@ fn read_str_record(d: &[u8], off: usize) -> Option<(String, usize)> {
     if is_8bit(d) {
         return read_str_record_8bit(d, off);
     }
-    if off + 4 > d.len() || &d[off..off + 3] != b"\xff\xfe\xff" {
+    let (&[0xff, 0xfe, 0xff, n], rest) = d.get(off..)?.split_first_chunk::<4>()? else {
         return None;
-    }
-    let n = d[off + 3] as usize;
-    let end = off + 4 + n * 2;
-    if end > d.len() {
-        return None;
-    }
-    Some((decode_utf16le(&d[off + 4..end]), end))
+    };
+    let len = usize::from(n).saturating_mul(2);
+    let text = rest.get(..len)?;
+    let end = off.saturating_add(4).saturating_add(len);
+    Some((decode_utf16le(text), end))
 }
 
 /// Whether the file is in the 8-bit string form (§2): every string a
@@ -49,16 +58,24 @@ pub(crate) fn is_8bit(d: &[u8]) -> bool {
 fn read_str_record_8bit(d: &[u8], off: usize) -> Option<(String, usize)> {
     let b = *d.get(off)? as usize;
     let (n, start) = if b != 0xFF {
-        (b, off + 1)
+        (b, off.saturating_add(1))
     } else {
-        let w = u16::from_le_bytes(d.get(off + 1..off + 3)?.try_into().ok()?);
+        let w = u16::from_le_bytes(
+            d.get(off.saturating_add(1)..off.saturating_add(3))?
+                .try_into()
+                .ok()?,
+        );
         match w {
             0xFFFE => return None,
             0xFFFF => {
-                let dw = u32::from_le_bytes(d.get(off + 3..off + 7)?.try_into().ok()?);
-                (dw as usize, off + 7)
+                let dw = u32::from_le_bytes(
+                    d.get(off.saturating_add(3)..off.saturating_add(7))?
+                        .try_into()
+                        .ok()?,
+                );
+                (dw as usize, off.saturating_add(7))
             }
-            w => (w as usize, off + 3),
+            w => (w as usize, off.saturating_add(3)),
         }
     };
     let end = start.checked_add(n)?;
@@ -68,10 +85,7 @@ fn read_str_record_8bit(d: &[u8], off: usize) -> Option<(String, usize)> {
 pub fn parse_header(d: &[u8]) -> Option<Header> {
     let (_model_tag, off) = read_str_record(d, 0)?;
     let (version, off) = read_str_record(d, off)?;
-    if off + 16 > d.len() {
-        return None;
-    }
-    let model_guid = hex(&d[off..off + 16]);
+    let model_guid = hex(d.get(off..off.saturating_add(16))?);
     Some(Header {
         version,
         model_guid,
@@ -97,13 +111,13 @@ pub(crate) fn strings_end(d: &[u8]) -> Option<usize> {
 pub fn object_stream_start(d: &[u8]) -> Option<usize> {
     let (_model_tag, off) = read_str_record(d, 0)?;
     let (_version, off) = read_str_record(d, off)?;
-    let off = off + 16; // model GUID
+    let off = off.saturating_add(16); // model GUID
     let (_doc_name, off) = read_str_record(d, off)?;
-    Some(off + 4) // doc_id u32
+    Some(off.saturating_add(4)) // doc_id u32
 }
 
 fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
+    let mut s = String::with_capacity(bytes.len().saturating_mul(2));
     for b in bytes {
         s.push_str(&format!("{b:02x}"));
     }

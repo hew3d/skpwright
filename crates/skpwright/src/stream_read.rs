@@ -12,6 +12,17 @@
 //! read from — materials, layers, scenes, styles — as the grammar's own
 //! typed records.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::budget::Budget;
 use crate::carried::{DefinitionLayer, Transparency};
 use std::collections::{HashMap, HashSet};
@@ -64,6 +75,11 @@ fn drawn(d: &crate::stream_file::Drawbase) -> crate::entity::Drawn {
 
 fn slot32(p: &Ptr) -> u32 {
     p.id().unwrap_or(0)
+}
+
+/// A byte offset as an entity holds it.
+fn offset32(at: usize) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
 }
 
 fn hex(b: &[u8]) -> String {
@@ -127,7 +143,7 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
         },
         Body::Dib(v) => Entity::Dib {
             subtype: v.subtype,
-            at: f.marks[0] + 4,
+            at: f.marks[0].saturating_add(4),
             len: v.data.0.len(),
         },
         Body::Camera(v) => Entity::Camera {
@@ -176,8 +192,7 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
                     extra: u32::from_le_bytes([v.mid[35], v.mid[36], v.mid[37], v.mid[38]]),
                 },
                 flag: v.mid[0] != 0,
-                point_in: [1, 9, 17]
-                    .map(|o| f64::from_le_bytes(v.mid[o..o + 8].try_into().unwrap())),
+                point_in: definition_point(&v.mid),
             }),
             decl_index: (slot32(&v.space.active_layer) as usize).saturating_sub(1),
             count: v.space.entities.len(),
@@ -188,11 +203,11 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             x: v.p[0],
             y: v.p[1],
             z: v.p[2],
-            at: f.marks[0] as u32,
+            at: offset32(f.marks[0]),
         },
         Body::Edge(v) => Entity::Edge {
             pid: pid(&v.pre),
-            at: f.marks[0] as u32,
+            at: offset32(f.marks[0]),
             material: slot16(&v.drawbase.material),
             flags: flags(&v.drawbase),
             layer: slot16(&v.drawbase.layer),
@@ -211,7 +226,7 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
         },
         Body::Face(v) => Entity::Face {
             pid: pid(&v.pre),
-            at: f.marks[0] as u32,
+            at: offset32(f.marks[0]),
             front_material: slot16(&v.drawbase.material),
             back_material: slot16(&v.back_material),
             flags: flags(&v.drawbase),
@@ -269,14 +284,16 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             next: Child::Null,
         },
         Body::Ftc(v) => {
-            let part = |lo: usize, hi: usize| -> Vec<f64> { v.k[lo..hi].to_vec() };
+            // Front matrix and extra, then the back ones.
+            let [a0, a1, a2, a3, a4, a5, a6, a7, a8, b0, b1, b2, c0, c1, c2, c3, c4, c5, c6, c7, c8, d0, d1, d2] =
+                v.k;
             Entity::FaceTextureCoords {
                 pid: pid(&v.pre),
                 ftc: Box::new(Ftc {
-                    front: part(0, 9).try_into().unwrap_or([0.0; 9]),
-                    front_extra: part(9, 12).try_into().unwrap_or([0.0; 3]),
-                    back: part(12, 21).try_into().unwrap_or([0.0; 9]),
-                    back_extra: part(21, 24).try_into().unwrap_or([0.0; 3]),
+                    front: [a0, a1, a2, a3, a4, a5, a6, a7, a8],
+                    front_extra: [b0, b1, b2],
+                    back: [c0, c1, c2, c3, c4, c5, c6, c7, c8],
+                    back_extra: [d0, d1, d2],
                     front_pins: v.front_pins.clone(),
                     back_pins: v.back_pins.clone(),
                     flags: v.flags,
@@ -293,7 +310,8 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
             height_in: if release.font_tail_len() < 15 {
                 10.0
             } else {
-                f64::from_le_bytes(v.tail[7..15].try_into().unwrap())
+                let [.., h0, h1, h2, h3, h4, h5, h6, h7] = v.tail;
+                f64::from_le_bytes([h0, h1, h2, h3, h4, h5, h6, h7])
             },
         },
         Body::RadialDimension(v) => Entity::RadialDimension {
@@ -403,6 +421,18 @@ pub(crate) fn entity(b: &Body, f: &Frame, release: crate::Release) -> Entity {
         | Body::LayerGroup(_)
         | Body::SchemaZip(_) => Entity::Other(b.class_name().to_string()),
     }
+}
+
+/// The three doubles after the first byte of a definition's middle.
+fn definition_point(mid: &[u8; 43]) -> [f64; 3] {
+    let [_, x0, x1, x2, x3, x4, x5, x6, x7, y0, y1, y2, y3, y4, y5, y6, y7, z0, z1, z2, z3, z4, z5, z6, z7, ..] =
+        *mid;
+    [
+        [x0, x1, x2, x3, x4, x5, x6, x7],
+        [y0, y1, y2, y3, y4, y5, y6, y7],
+        [z0, z1, z2, z3, z4, z5, z6, z7],
+    ]
+    .map(f64::from_le_bytes)
 }
 
 /// What the grammar read of a file, for [`crate::Model`] to be built
@@ -667,7 +697,9 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
         let mut ranges = Vec::new();
         let mut from = lo;
         let first = definitions.partition_point(|i| i.id <= outer.id);
-        for inner in definitions[first..]
+        for inner in definitions
+            .get(first..)
+            .unwrap_or_default()
             .iter()
             .take_while(|i| i.id <= outer.last)
         {
@@ -849,7 +881,7 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
         .filter(|(_, held)| !held.is_empty())
         .collect();
     let constants = {
-        let held = |c: &crate::stream_ar::Constant| d.get(c.at..c.at + c.len);
+        let held = |c: &crate::stream_ar::Constant| d.get(c.at..c.at.saturating_add(c.len));
         let definitions = definitions.iter().map(|d| d.id).collect();
         crate::stream_constants::gather(
             found,
@@ -869,7 +901,10 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
             },
         )
     };
-    let slack = (!f.slack.is_empty()).then(|| (d.len() - f.slack.len(), f.slack.len()));
+    // The slack is the end of `d`.
+    let slack = (d.len().checked_sub(f.slack.len()))
+        .filter(|_| !f.slack.is_empty())
+        .map(|at| (at, f.slack.len()));
     let copies = copies_before(&records);
     // The view's own list names the watermarks of the current style in their
     // order.
@@ -922,8 +957,9 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
             .iter()
             .filter_map(|p| match records.get(&p.id()?)? {
                 Body::SchemaZip(z) => {
-                    let texts = 2 * (z.name.0.len() + z.path.0.len());
-                    budget.copy(texts + z.data.0.len()).ok()?;
+                    let texts = z.name.0.len().saturating_add(z.path.0.len());
+                    let held = texts.saturating_mul(2).saturating_add(z.data.0.len());
+                    budget.copy(held).ok()?;
                     Some(crate::Classification {
                         name: z.name.text(),
                         source_path: z.path.text(),
@@ -974,10 +1010,13 @@ fn read_records(d: &[u8], budget: &Budget) -> Result<Read17, Error> {
 fn value(v: &AttrVal, budget: &Budget) -> crate::Value {
     use crate::Value;
     let text = match v {
-        AttrVal::Str(s) => 2 * s.0.len(),
+        AttrVal::Str(s) => s.0.len().saturating_mul(2),
         _ => 0,
     };
-    if budget.copy(size_of::<Value>() + text).is_err() {
+    if budget
+        .copy(size_of::<Value>().saturating_add(text))
+        .is_err()
+    {
         return Value::Nil;
     }
     match v {
@@ -1075,7 +1114,7 @@ fn settings_dictionaries(
         add: &mut dyn FnMut(Owner, &Pre),
     ) {
         for p in ids {
-            if records.budget.charge(1 + path.len()).is_err() {
+            if records.budget.charge(path.len().saturating_add(1)).is_err() {
                 return;
             }
             let Some(id) = p.id() else { continue };
@@ -1086,7 +1125,7 @@ fn settings_dictionaries(
                 continue;
             }
             add(Owner::LayerFolder(*next), &g.pre);
-            *next += 1;
+            *next = next.saturating_add(1);
             path.push(id);
             folders(&g.children, records, path, next, add);
             path.pop();
@@ -1161,7 +1200,7 @@ fn contained(
         let Some(Body::AttrNamed(d)) = records.get(&id) else {
             continue;
         };
-        let own = size_of::<crate::Dictionary>() + 2 * d.name.0.len();
+        let own = size_of::<crate::Dictionary>().saturating_add(d.name.0.len().saturating_mul(2));
         if records.budget.copy(own).is_err() {
             break;
         }
@@ -1175,14 +1214,14 @@ fn contained(
                 .entries
                 .iter()
                 .map_while(|e| {
-                    let key = size_of::<String>() + 2 * e.key.0.len();
+                    let key = size_of::<String>().saturating_add(e.key.0.len().saturating_mul(2));
                     records.budget.copy(key).ok()?;
                     Some((e.key.text(), value(&e.value, records.budget)))
                 })
                 .collect(),
             flag: d.tail,
             children: d.pre.attrs.id().map_or_else(Vec::new, |inner| {
-                contained(inner, level + 1, records, entered, deep, cut)
+                contained(inner, level.saturating_add(1), records, entered, deep, cut)
             }),
         });
     }
@@ -1390,16 +1429,20 @@ fn images(ids: &[u32], records: &Records<'_>) -> Vec<Image> {
 /// of the target (§14, [`crate::Release::camera_is_object`]): the target
 /// reads as the point one inch along it from the eye.
 fn camera(c: &Camera17, release: crate::Release) -> Option<Camera> {
-    let mut d = c.body.to_vec();
+    let mut body = c.body;
     let mut direction = None;
     if !release.camera_is_object() {
-        let f = |d: &[u8], o: usize| f64::from_le_bytes(d[o..o + 8].try_into().unwrap());
-        direction = Some([f(&d, 24), f(&d, 32), f(&d, 40)]);
-        for k in 0..3 {
-            let t = f(&d, 8 * k) + f(&d, 24 + 8 * k);
-            d[24 + 8 * k..32 + 8 * k].copy_from_slice(&t.to_le_bytes());
+        // The eye, then the direction where the target goes.
+        let [x, y, z, u, v, w, ..] = body.as_chunks_mut::<8>().0 else {
+            return None;
+        };
+        direction = Some([*u, *v, *w].map(f64::from_le_bytes));
+        for (eye, target) in [(x, u), (y, v), (z, w)] {
+            let t = f64::from_le_bytes(*eye) + f64::from_le_bytes(*target);
+            *target = t.to_le_bytes();
         }
     }
+    let mut d = body.to_vec();
     d.extend_from_slice(&c.tail);
     let mut camera = Camera::from_2017(&d, 0, c.body.len(), c.description.text())?;
     if let Some(direction) = direction {
@@ -1412,7 +1455,10 @@ fn camera(c: &Camera17, release: crate::Release) -> Option<Camera> {
 fn camera_of(p: &Ptr, records: &Records<'_>, release: crate::Release) -> Option<Camera> {
     match records.get(&p.id()?)? {
         Body::Camera(c) => {
-            records.budget.copy(2 * c.description.0.len()).ok()?;
+            records
+                .budget
+                .copy(c.description.0.len().saturating_mul(2))
+                .ok()?;
             camera(c, release)
         }
         _ => None,
@@ -1440,18 +1486,18 @@ fn rendering(r: &Rendering17, release: crate::Release) -> Option<(RenderingOptio
     // apart from the hidden-geometry one. A block that holds the bytes a
     // new model starts with leaves the settings unset.
     if release >= crate::Release::R2018 {
-        let colour: [u8; 4] = block[206..210].try_into().ok()?;
-        let fill = block[210] != 0;
+        let colour: [u8; 4] = *block.get(206..)?.first_chunk()?;
+        let fill = *block.get(210)? != 0;
         if colour != [0xff, 0, 0, 0] || fill {
             ro.section_fill_color = Some(colour);
             ro.section_fill = Some(fill);
         }
     }
     if release >= crate::Release::R2019 {
-        ro.dashes = Some(block[211] != 0);
+        ro.dashes = Some(*block.get(211)? != 0);
     }
     if release >= crate::Release::R2020 {
-        ro.hidden_objects = block[212] != 0;
+        ro.hidden_objects = *block.get(212)? != 0;
     }
     Some((ro, shown))
 }
@@ -1491,8 +1537,9 @@ fn axes(a: &Axes17) -> Axes {
 /// A watermark of a list, which can name one more than once; `None` when
 /// the budget is spent.
 fn watermark(w: &Watermark17, background: bool, records: &Records<'_>) -> Option<Watermark> {
-    let texts = 2 * (w.name.0.len() + w.path.0.len());
-    records.budget.copy(size_of::<Watermark>() + texts).ok()?;
+    let texts = (w.name.0.len().saturating_add(w.path.0.len())).saturating_mul(2);
+    let held = size_of::<Watermark>().saturating_add(texts);
+    records.budget.copy(held).ok()?;
     // The record keeps the aspect-ratio byte set while the control is
     // hidden; it means something for a stretched watermark only (§10.8).
     let stretched = w.stretched != 0;
@@ -1614,7 +1661,8 @@ fn match_photo(p: &Ptr, records: &Records<'_>) -> Option<MatchPhoto> {
     match records.get(&p.id()?)? {
         Body::BackgroundImage(b) => {
             let points = size_of_val(b.points.as_slice());
-            records.budget.copy(2 * b.path.0.len() + points).ok()?;
+            let path = b.path.0.len().saturating_mul(2);
+            records.budget.copy(path.saturating_add(points)).ok()?;
             Some(MatchPhoto {
                 path: b.path.text(),
                 image: image_bytes(&b.image, records).unwrap_or_default(),
@@ -1701,7 +1749,11 @@ fn settings(
             watermarks_of(st, Some(s.styles.len()), &mut s.watermark_slots, object_ids);
         s.style_items.push(st.items.clone());
         let tables = std::mem::size_of::<((u32, usize), (String, usize))>();
-        if records.budget.reserve(tables + guid.len()).is_err() {
+        if records
+            .budget
+            .reserve(tables.saturating_add(guid.len()))
+            .is_err()
+        {
             break;
         }
         place_of_slot.entry(*id).or_insert(slot_of_style.len());
@@ -1772,9 +1824,14 @@ fn settings(
             continue;
         };
         // The list can name one scene many times.
-        let lists = sc.hidden_entities.len() + sc.section_planes.len() + sc.hidden_layers.len();
-        let texts = 2 * (sc.name.0.len() + sc.description.0.len());
-        let held = size_of::<Scene>() + lists * size_of::<usize>() + texts + sc.thumb.0.len();
+        let lists = (sc.hidden_entities.len())
+            .saturating_add(sc.section_planes.len())
+            .saturating_add(sc.hidden_layers.len());
+        let texts = (sc.name.0.len().saturating_add(sc.description.0.len())).saturating_mul(2);
+        let held = size_of::<Scene>()
+            .saturating_add(lists.saturating_mul(size_of::<usize>()))
+            .saturating_add(texts)
+            .saturating_add(sc.thumb.0.len());
         let turns = sc
             .hidden_layers
             .len()
@@ -1826,7 +1883,7 @@ fn settings(
             rendering: view.map(|(ro, _)| ro),
             style: if has(2) {
                 style_index(&sc.style).and_then(|i| {
-                    let name = &s.styles[i].name;
+                    let name = &s.styles.get(i)?.name;
                     records.budget.copy(name.len()).ok()?;
                     Some(name.clone())
                 })
@@ -1878,8 +1935,12 @@ fn settings(
         crate::ObjectIds::places(&mut object_ids.fonts, held);
     }
     let font = |p: &Ptr| -> Option<usize> { s.font_index.get(&(p.id()? as usize)).copied() };
-    let u32at = |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
-    let rgba = |b: &[u8], o: usize| [b[o], b[o + 1], b[o + 2], b[o + 3]];
+    // Four bytes of a fixed array, the places checked as it is built.
+    macro_rules! four {
+        ($b:ident, $o:literal) => {
+            [$b[$o], $b[$o + 1], $b[$o + 2], $b[$o + 3]]
+        };
+    }
     let (dd, td) = (&f.dimension_defaults, &f.text_defaults);
     s.dimension_defaults = Some(DimensionDefaults {
         font: font(&f.dimension_font),
@@ -1888,19 +1949,19 @@ fn settings(
         radius_prefix: dd[27] != 0,
         hide_foreshortened: dd[28] != 0,
         hide_small: dd[37] != 0,
-        arrow: u32at(dd, 14),
-        text_position: u32at(dd, 54),
-        color: rgba(dd, 46),
+        arrow: u32::from_le_bytes(four!(dd, 14)),
+        text_position: u32::from_le_bytes(four!(dd, 54)),
+        color: four!(dd, 46),
     });
     s.text_defaults = Some(TextDefaults {
         font: font(&f.text_font),
         screen_font: font(&f.screen_font),
-        arrow: u32at(td, 9),
-        leader: u32at(td, 0),
-        leader_text_color: rgba(td, 14),
+        arrow: u32::from_le_bytes(four!(td, 9)),
+        leader: u32::from_le_bytes(four!(td, 0)),
+        leader_text_color: four!(td, 14),
         // A release before 6 holds no screen text colour: the default.
         screen_text_color: if f.release.has_screen_text() {
-            rgba(td, 18)
+            four!(td, 18)
         } else {
             [63, 63, 63, 255]
         },
@@ -1935,7 +1996,7 @@ fn features(
             out.layer_page_behavior.push((i, l.tail));
         }
         let turns = l.style.id().map_or(0, |_| styles.len());
-        if records.budget.charge(1 + turns).is_err() {
+        if records.budget.charge(turns.saturating_add(1)).is_err() {
             break;
         }
         if let Some(s) = l
@@ -1982,17 +2043,22 @@ fn features(
         let Some(Body::LayerGroup(g)) = records.get(&id) else {
             return None;
         };
-        if path.contains(&id) || *budget == 0 {
+        if path.contains(&id) {
             return None;
         }
-        *budget -= 1;
+        *budget = budget.checked_sub(1)?;
         // A folder is read once for each place it has.
-        let texts = 2 * g.name.0.len();
-        let layers = g.layers.len() * size_of::<usize>();
-        let turns = g.layers.len().saturating_mul(layer_ids.len()) + g.children.len();
+        let texts = g.name.0.len().saturating_mul(2);
+        let layers = g.layers.len().saturating_mul(size_of::<usize>());
+        let turns =
+            (g.layers.len().saturating_mul(layer_ids.len())).saturating_add(g.children.len());
         records
             .budget
-            .copy(size_of::<LayerFolder>() + texts + layers)
+            .copy(
+                size_of::<LayerFolder>()
+                    .saturating_add(texts)
+                    .saturating_add(layers),
+            )
             .ok()?;
         records.budget.charge(turns).ok()?;
         path.push(id);

@@ -19,6 +19,16 @@ use crate::settings::{RenderingOptions, RoKind, RoValue, Watermark, RO_FIELDS};
 /// Whether XML 1.0 can carry `c` at all (its `Char` production): the three
 /// whitespace controls, everything from U+0020 up except the surrogates
 /// and U+FFFE and U+FFFF.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn xml_char(c: char) -> bool {
     matches!(
         c,
@@ -42,9 +52,19 @@ pub(crate) fn counting<T>(f: impl FnOnce() -> T) -> (T, usize) {
 }
 
 /// The escaped text and the number of characters dropped from `s`.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn escape(s: &str) -> (String, usize) {
     let mut out = String::with_capacity(s.len());
-    let mut dropped = 0;
+    let mut dropped = 0_usize;
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -52,7 +72,7 @@ fn escape(s: &str) -> (String, usize) {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            c if !xml_char(c) => dropped += 1,
+            c if !xml_char(c) => dropped = dropped.saturating_add(1),
             c => out.push(c),
         }
     }
@@ -61,9 +81,19 @@ fn escape(s: &str) -> (String, usize) {
 
 /// XML attribute/text escaping. Characters XML 1.0 cannot carry are dropped
 /// and counted by the enclosing [`counting`] scope, which notes them.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn esc(s: &str) -> String {
     let (out, dropped) = escape(s);
-    DROPPED.with(|d| d.set(d.get() + dropped));
+    DROPPED.with(|d| d.set(d.get().saturating_add(dropped)));
     out
 }
 
@@ -89,11 +119,33 @@ fn attr_breaks(s: String) -> String {
 
 /// C's `%.17g`, which is how the style document prints its decimals
 /// (`0.65000000000000002`, `1`, `0.80000000000000004`).
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn g17(v: f64) -> String {
     g_digits(v, 17)
 }
 
 /// C's `%.<n>g`.
+// bound: `{:.*e}` of a finite v always writes an `e` and an integer exponent.
+#[allow(clippy::unwrap_used)]
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn g_digits(v: f64, n: i32) -> String {
     if v == 0.0 {
         return "0".into();
@@ -105,7 +157,8 @@ pub(crate) fn g_digits(v: f64, n: i32) -> String {
         return if v < 0.0 { "-inf" } else { "inf" }.into();
     }
     // `n` significant digits in scientific form, then choose %g's style.
-    let sci = format!("{:.*e}", n as usize - 1, v); // d.ddde±x
+    let places = usize::try_from(n).map_or(0, |n| n.saturating_sub(1));
+    let sci = format!("{v:.places$e}"); // d.ddde±x
     let (mant, exp) = sci.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
     let neg = mant.starts_with('-');
@@ -117,10 +170,11 @@ pub(crate) fn g_digits(v: f64, n: i32) -> String {
         out.push('-');
     }
     if !(-4..n).contains(&exp) {
-        out.push_str(&digits[..1]);
-        if digits.len() > 1 {
+        let (first, rest) = digits.split_at_checked(1).unwrap_or((digits, ""));
+        out.push_str(first);
+        if !rest.is_empty() {
             out.push('.');
-            out.push_str(&digits[1..]);
+            out.push_str(rest);
         }
         out.push_str(&format!(
             "e{}{:02}",
@@ -131,21 +185,25 @@ pub(crate) fn g_digits(v: f64, n: i32) -> String {
     }
     if exp < 0 {
         out.push_str("0.");
-        for _ in 0..(-exp - 1) {
+        for _ in 0..exp.saturating_neg().saturating_sub(1) {
             out.push('0');
         }
         out.push_str(digits);
     } else {
-        let int_len = exp as usize + 1;
-        if digits.len() <= int_len {
-            out.push_str(digits);
-            for _ in digits.len()..int_len {
-                out.push('0');
+        // Not negative in this branch.
+        let int_len = usize::try_from(exp).map_or(0, |e| e.saturating_add(1));
+        match digits.split_at_checked(int_len) {
+            Some((whole, part)) if !part.is_empty() => {
+                out.push_str(whole);
+                out.push('.');
+                out.push_str(part);
             }
-        } else {
-            out.push_str(&digits[..int_len]);
-            out.push('.');
-            out.push_str(&digits[int_len..]);
+            _ => {
+                out.push_str(digits);
+                for _ in digits.len()..int_len {
+                    out.push('0');
+                }
+            }
         }
     }
     out
@@ -154,6 +212,18 @@ pub(crate) fn g_digits(v: f64, n: i32) -> String {
 /// The `<mat:pbrMR>` block (§16.6): the constant block of a plain
 /// material, or the one `p` describes. `x` and `y` are the material's own
 /// scale, which `p` may override.
+// bound: the infinite range `1..` minus a few claimed ids always has a free one.
+#[allow(clippy::expect_used)]
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>, base: Option<u32>) -> String {
     let d = PbrMaterial::default();
     let p = p.unwrap_or(&d);
@@ -276,6 +346,16 @@ fn pbr(row: &Row, x: &str, y: &str, p: Option<&PbrMaterial>, base: Option<u32>) 
 /// Whether `block`, a `<mat:pbrMR>` element, is the one written for a
 /// material of scale 1 without physically based properties, at the rows
 /// with `roughness_texture_invert` or at those without.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn is_plain_pbr(block: &str) -> bool {
     let squeezed = |s: &str| s.split_whitespace().collect::<String>();
     static PLAIN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -680,7 +760,9 @@ pub(crate) fn style_xml(
     let mut hatch = view.filter(|_| holds(7019));
     for (id, ty, text) in &items {
         if *id > crate::stream_file::ITEM_STROKES && !wrote_strokes {
-            out.push_str(&strokes_item(row, strokes.unwrap()));
+            if let Some(s) = strokes {
+                out.push_str(&strokes_item(row, s));
+            }
             wrote_strokes = true;
         }
         if *id > 5001 && !wrote_5001 {
@@ -700,7 +782,9 @@ pub(crate) fn style_xml(
         ));
     }
     if !wrote_strokes {
-        out.push_str(&strokes_item(row, strokes.unwrap()));
+        if let Some(s) = strokes {
+            out.push_str(&strokes_item(row, s));
+        }
     }
     if !wrote_5001 {
         out.push_str(&watermark_item(row, watermarks, own));
@@ -915,15 +999,23 @@ fn adler32(data: &[u8]) -> u32 {
 /// 5 GIF (candidate: one file outside the corpus) and 7 TGA, which has no
 /// signature and is known by its header's fields. `None` for bytes that
 /// tell no format.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn known_image_format(bytes: &[u8]) -> Option<(u32, &'static str)> {
     let tga = || {
         // No identifier, no colour map, true colour (plain or packed),
         // 24 or 32 bits a pixel.
         bytes.len() > 18
-            && bytes[0] == 0
-            && bytes[1] == 0
-            && matches!(bytes[2], 2 | 10)
-            && matches!(bytes[16], 24 | 32)
+            && matches!(bytes, [0, 0, 2 | 10, ..])
+            && matches!(bytes.get(16), Some(24 | 32))
     };
     Some(if bytes.starts_with(b"\x89PNG") {
         (4, "png")
@@ -966,6 +1058,16 @@ pub(crate) fn image_type(bytes: &[u8]) -> u32 {
     image_format(bytes).0
 }
 
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn image_ext(bytes: &[u8]) -> &'static str {
     image_format(bytes).1
 }

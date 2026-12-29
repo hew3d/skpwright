@@ -1,6 +1,17 @@
 //! What the committed files of a stream release hold where the writer has
 //! no value of the model to write.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::constants::{self, StreamField as F};
 use crate::stream_ar::S16;
 use crate::stream_file::{Layer17, Pre, Ptr};
@@ -178,26 +189,28 @@ pub(crate) fn definition_layer(model: &RawModel, release: Option<Release>) -> La
 /// bytes of a definition between its timestamp and its thumbnail (§7.1),
 /// from the model's flag, point, behavior and kind; the rest are zero.
 pub(crate) fn definition_middle(d: &Definition) -> [u8; 43] {
-    fn put(dst: &mut [u8], at: usize, src: &[u8]) {
-        dst[at..at + src.len()].copy_from_slice(src);
-    }
     let mut mid = [0u8; 43];
     mid[0] = d.flag as u8;
-    for (k, v) in d.point_in().iter().enumerate() {
-        put(&mut mid, 1 + 8 * k, &v.to_le_bytes());
+    for (held, v) in mid[1..25]
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(d.point_in().iter())
+    {
+        held.copy_from_slice(&v.to_le_bytes());
     }
     let b = &d.behavior;
     mid[28] = b.glues_to_surface as u8;
     mid[29] = b.cuts_opening as u8;
-    put(&mut mid, 30, &b.glue_plane.to_le_bytes());
+    mid[30..34].copy_from_slice(&b.glue_plane.to_le_bytes());
     mid[34] = (b.always_faces_camera as u8) | ((b.shadows_face_sun as u8) << 1);
-    put(&mut mid, 35, &b.extra.to_le_bytes());
+    mid[35..39].copy_from_slice(&b.extra.to_le_bytes());
     let kind: u32 = match d.kind {
         DefinitionKind::Component => 0,
         DefinitionKind::Group => 1,
         DefinitionKind::Image => 2,
     };
-    put(&mut mid, 39, &kind.to_le_bytes());
+    mid[39..43].copy_from_slice(&kind.to_le_bytes());
     mid
 }
 

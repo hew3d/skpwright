@@ -1,6 +1,17 @@
 //! The 2026 settings records (SKP_FORMAT §16.9–§16.15) decoded into
 //! the typed structs of [`crate::settings`].
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::archive_read::{charge_attributes, entity_id, f64s, text, uint, xml_attrs, Node, Rec};
@@ -35,7 +46,7 @@ fn anchor_m(kind: u32, p: [f64; 3]) -> [f64; 3] {
 
 fn f64_at(r: Option<Rec<'_>>) -> Option<f64> {
     let b = r?.data;
-    (b.len() == 8).then(|| f64::from_le_bytes(b.try_into().unwrap()))
+    <[u8; 8]>::try_from(b).ok().map(f64::from_le_bytes)
 }
 
 fn flag(r: Option<Rec<'_>>) -> bool {
@@ -58,19 +69,18 @@ pub(crate) fn ids_checked(r: Option<Rec<'_>>) -> (Vec<u32>, bool) {
     let Some(budget) = r.map(|r| r.budget) else {
         return (out, false);
     };
-    let mut o = 0;
-    while o < b.len() {
+    let mut b = b;
+    while let Some((&w, rest)) = b.split_first() {
         // An id of no bytes takes one byte.
         if budget.charge(1).is_err() || budget.reserve_of::<u32>(1).is_err() {
             return (out, true);
         }
-        let w = b[o] as usize;
-        let v = match b.get(o + 1..o + 1 + w) {
-            Some(v) if w <= 4 => v,
+        let (v, rest) = match rest.split_at_checked(w as usize) {
+            Some(split) if w <= 4 => split,
             _ => return (out, true),
         };
         out.push(v.iter().rev().fold(0u32, |a, &x| (a << 8) | x as u32));
-        o += 1 + w;
+        b = rest;
     }
     (out, false)
 }
@@ -194,47 +204,60 @@ fn style_document(xml: &str, budget: &Budget) -> StyleDocument {
         return (items, watermarks, strokes, constants);
     }
     let mut rest = xml;
-    while let Some(i) = rest.find("<sty:item id=\"") {
+    while let Some((before, from_id)) = rest.split_once("<sty:item id=\"") {
         if budget.reserve_of::<(u32, u32, String)>(2).is_err() {
             break;
         }
-        let item = &rest[i..];
-        rest = &rest[i + 14..];
-        let Some(q) = rest.find('"') else { break };
-        let Ok(id) = rest[..q].parse::<u32>() else {
+        let Some(item) = rest.get(before.len()..) else {
             break;
         };
-        let Some(v) = rest.find("<t:variant type=\"") else {
+        rest = from_id;
+        let Some((id, _)) = rest.split_once('"') else {
             break;
         };
-        let after = &rest[v + 17..];
-        let Some(q2) = after.find('"') else { break };
-        let Ok(ty) = after[..q2].parse::<u32>() else {
+        let Ok(id) = id.parse::<u32>() else {
             break;
         };
-        let Some(gt) = after.find('>') else { break };
-        let body = &after[gt + 1..];
+        let Some((_, after)) = rest.split_once("<t:variant type=\"") else {
+            break;
+        };
+        let Some((ty, _)) = after.split_once('"') else {
+            break;
+        };
+        let Ok(ty) = ty.parse::<u32>() else {
+            break;
+        };
+        let Some((_, body)) = after.split_once('>') else {
+            break;
+        };
         let end = body.find("</sty:item>").unwrap_or(body.len());
+        let Some((inner, tail)) = body.split_at_checked(end) else {
+            break;
+        };
         if ty == 13 && id == 5001 {
-            watermarks = screen_images(&body[..end], budget);
+            watermarks = screen_images(inner, budget);
         } else if ty == 13 && id == crate::stream_file::ITEM_STROKES {
-            strokes = npr_edge(&body[..end], budget).map(|(strokes, files, ids)| {
+            strokes = npr_edge(inner, budget).map(|(strokes, files, ids)| {
                 constants.stroke_ids = ids;
                 (strokes, files)
             });
         } else if ty == 13 && id == 7019 {
             // The display settings hold its values (§16.22).
-            let len = item.len() - body.len() + end + "</sty:item>".len();
+            let len = item
+                .len()
+                .saturating_sub(body.len())
+                .saturating_add(end)
+                .saturating_add("</sty:item>".len());
             constants.hatch_item = item.get(..len).map(str::to_string);
         } else if ty == 13 {
             // Another structured item: none is observed.
         } else {
             let value = crate::archive_read::unescape(
-                body[..end.min(body.find('<').unwrap_or(end))].trim(),
+                inner.split_once('<').map_or(inner, |(t, _)| t).trim(),
             );
             items.push((id, ty, value));
         }
-        rest = &body[end..];
+        rest = tail;
     }
     constants.info_found = (watermarks.iter_mut())
         .map(|w: &mut ScreenImage| w.3.take())
@@ -261,20 +284,21 @@ fn npr_edge(xml: &str, budget: &Budget) -> Option<(Strokes, Vec<String>, Vec<Opt
     };
     let mut lengths = Vec::new();
     let mut rest = xml;
-    while let Some(i) = rest.find(":length>") {
-        let body = &rest[i + 8..];
-        let Some(end) = body.find('<') else { break };
-        if let Ok(n) = body[..end].trim().parse::<u32>() {
+    while let Some((_, body)) = rest.split_once(":length>") {
+        let Some((length, tail)) = body.find('<').and_then(|end| body.split_at_checked(end)) else {
+            break;
+        };
+        if let Ok(n) = length.trim().parse::<u32>() {
             lengths.push(n);
         }
-        rest = &body[end..];
+        rest = tail;
     }
     let mut files = Vec::new();
     let mut ids = Vec::new();
     let mut rest = xml;
-    while let Some(i) = rest.find(":image ") {
-        charge_tag(&rest[i..], budget).ok()?;
-        let Some(im) = xml_attrs(&rest[i..], ":image ") else {
+    while let Some(tag) = rest.find(":image ").and_then(|i| rest.get(i..)) {
+        charge_tag(tag, budget).ok()?;
+        let Some(im) = xml_attrs(tag, ":image ") else {
             break;
         };
         // Builds before 25.0.634 name the image by its `path` alone.
@@ -287,7 +311,10 @@ fn npr_edge(xml: &str, budget: &Budget) -> Option<(Strokes, Vec<String>, Vec<Opt
             files.push(name);
             ids.push(im.get("id").cloned());
         }
-        rest = &rest[i + 7..];
+        let Some(tail) = tag.get(":image ".len()..) else {
+            break;
+        };
+        rest = tail;
     }
     Some((
         Strokes {
@@ -309,8 +336,8 @@ fn npr_edge(xml: &str, budget: &Budget) -> Option<(Strokes, Vec<String>, Vec<Opt
 /// can stand in the value of an attribute, so tags found by name can share
 /// their text up to one end.
 fn charge_tag(xml: &str, budget: &Budget) -> Result<(), Error> {
-    let end = crate::archive_read::tag_end(xml).unwrap_or(xml.len());
-    charge_attributes(&xml[..end], budget)
+    let tag = crate::archive_read::tag_end(xml).and_then(|end| xml.get(..end));
+    charge_attributes(tag.unwrap_or(xml), budget)
 }
 
 /// The `<screenimage>` entries of a watermark list, in order, without the
@@ -322,13 +349,13 @@ fn screen_images(xml: &str, budget: &Budget) -> Vec<ScreenImage> {
     let mut seen = HashSet::new();
     let mut rest = xml;
     let mut background = true;
-    while let Some(i) = rest.find(":screenimage ") {
+    while let Some(entry_text) = rest.find(":screenimage ").and_then(|i| rest.get(i..)) {
         // The entry, and its text in the set of those seen.
         let entry = budget.reserve_of::<[ScreenImage; 6]>(1);
-        if entry.is_err() || charge_tag(&rest[i..], budget).is_err() {
+        if entry.is_err() || charge_tag(entry_text, budget).is_err() {
             break;
         }
-        let Some(a) = xml_attrs(&rest[i..], ":screenimage ") else {
+        let Some(a) = xml_attrs(entry_text, ":screenimage ") else {
             break;
         };
         let name = a.get("name").cloned().unwrap_or_default();
@@ -345,20 +372,25 @@ fn screen_images(xml: &str, budget: &Budget) -> Vec<ScreenImage> {
             // looked for inside this entry only — up to the next
             // screenimage tag — and not at all when the tag is
             // self-closing.
-            let entry = &rest[i..];
-            let entry_end = entry[13..]
+            let Some(after) = entry_text.get(":screenimage ".len()..) else {
+                break;
+            };
+            let entry_end = after
                 .find(":screenimage ")
-                .map(|j| j + 13)
-                .unwrap_or(entry.len());
-            if charge_attributes(&entry[..entry_end], budget).is_err() {
+                .map(|j| j.saturating_add(":screenimage ".len()))
+                .unwrap_or(entry_text.len());
+            let Some(own) = entry_text.get(..entry_end) else {
+                break;
+            };
+            if charge_attributes(own, budget).is_err() {
                 break;
             }
-            let self_closing = entry
-                .find('>')
-                .map(|e| entry[..e].ends_with('/'))
+            let self_closing = entry_text
+                .split_once('>')
+                .map(|(head, _)| head.ends_with('/'))
                 .unwrap_or(true);
             let image = (!self_closing)
-                .then(|| xml_attrs(&entry[..entry_end], ":image "))
+                .then(|| xml_attrs(own, ":image "))
                 .flatten()
                 .unwrap_or_default();
             let held = (
@@ -393,7 +425,10 @@ fn screen_images(xml: &str, budget: &Budget) -> Vec<ScreenImage> {
                 out.push((watermark, path, image, a.get("info_found").cloned()));
             }
         }
-        rest = &rest[i + 13..];
+        let Some(tail) = entry_text.get(":screenimage ".len()..) else {
+            break;
+        };
+        rest = tail;
     }
     out
 }
@@ -574,11 +609,11 @@ fn style_settings(zip: &dyn Entries, name: &str) -> StyleSettings {
 fn document_description(zip: &dyn Entries, name: &str) -> Option<String> {
     let xml = zip.read(&format!("styles/{name}/style.xml")).ok()??;
     let xml = String::from_utf8_lossy(&xml);
-    let at = xml.find("<sty:style")?;
-    let tag = &xml[at..at + xml[at..].find('>')?];
-    let i = tag.find(" desc=\"")? + 7;
-    let j = tag[i..].find('"')?;
-    Some(crate::archive_read::unescape(&tag[i..i + j]))
+    let from = xml.get(xml.find("<sty:style")?..)?;
+    let tag = from.get(..from.find('>')?)?;
+    let (_, after) = tag.split_once(" desc=\"")?;
+    let (desc, _) = after.split_once('"')?;
+    Some(crate::archive_read::unescape(desc))
 }
 
 /// What a style document holds beside its watermarks, and the ids of the
@@ -706,9 +741,10 @@ pub(crate) fn styles(
                 items: doc.items,
             });
             if let Some(style) = out.last() {
-                carried.read_style_text(out.len() - 1, style, text(st.get(0x6B6E)));
+                let at = out.len().saturating_sub(1);
+                carried.read_style_text(at, style, text(st.get(0x6B6E)));
                 if st.get(0x6B70).is_none() {
-                    carried.values.read_bare_style(out.len() - 1);
+                    carried.values.read_bare_style(at);
                 }
             }
         }
@@ -834,15 +870,16 @@ pub(crate) fn scenes(
                 if let Some(r) = inline {
                     diags.push(crate::Diagnostic::Skipped {
                         class: "unknown 0x7158 child record 0x2135".into(),
-                        at: r.off - 6,
-                        bytes: r.data.len() + 6,
+                        at: r.record_at(),
+                        bytes: r.record_len(),
                     });
                 }
                 zip.read(&path).ok().flatten()
             }
         });
         if let Some(flag) = uint(pg.get(0x7157)) {
-            carried.read_scene_flag(out.len(), &name, thumbnail.as_deref(), flag as u8);
+            let [low, ..] = flag.to_le_bytes();
+            carried.read_scene_flag(out.len(), &name, thumbnail.as_deref(), low);
         }
         let photo_id = uint(pg.get(0x7156)).filter(|id| photos.contains_key(id));
         crate::ObjectIds::push(&mut photo_ids, out.len(), photo_id.unwrap_or(0));
@@ -1010,11 +1047,7 @@ fn match_photos(
                     .as_chunks::<24>()
                     .0
                     .iter()
-                    .map(|c| {
-                        let f =
-                            |k: usize| f64::from_le_bytes(c[k * 8..k * 8 + 8].try_into().unwrap());
-                        [f(0), f(1), f(2)]
-                    })
+                    .filter_map(|c| crate::archive_read::f64_triple(c))
                     .collect()
             })
             .unwrap_or_default();

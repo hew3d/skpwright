@@ -44,6 +44,16 @@ fn cleaned(points: &[[f64; 3]]) -> Result<Vec<[f64; 3]>, Error> {
 
 /// The Newell sum of a loop, taken from its first point and in units of its
 /// extent.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn newell(ring: &[[f64; 3]]) -> [f64; 3] {
     let Some(&o) = ring.first() else {
         return [0.0; 3];
@@ -54,9 +64,9 @@ pub(crate) fn newell(ring: &[[f64; 3]]) -> [f64; 3] {
     if extent == 0.0 {
         return n;
     }
-    for (k, &p) in ring.iter().enumerate() {
+    for (&p, &q) in ring.iter().zip(ring.iter().cycle().skip(1)) {
         let a = from(p).map(|x| x / extent);
-        let b = from(ring[(k + 1) % ring.len()]).map(|x| x / extent);
+        let b = from(q).map(|x| x / extent);
         n[0] += (a[1] - b[1]) * (a[2] + b[2]);
         n[1] += (a[2] - b[2]) * (a[0] + b[0]);
         n[2] += (a[0] - b[0]) * (a[1] + b[1]);
@@ -124,13 +134,19 @@ fn chain(
             ends[i][0]
         }
     };
-    let mut next = (at[&vertex].iter().copied())
+    // A vertex the chains do not meet ends the walk short, which is broken.
+    let mut next = (at.get(&vertex).into_iter().flatten().copied())
         .min_by(|&i, &j| ahead(beyond(i, vertex)).total_cmp(&ahead(beyond(j, vertex))));
     let mut out = Vec::with_capacity(ends.len());
     while let Some(i) = next.filter(|_| out.len() < ends.len()) {
         out.push((i, ends[i][0] != vertex));
         vertex = beyond(i, vertex);
-        next = at[&vertex].iter().copied().find(|&j| j != i);
+        next = at
+            .get(&vertex)
+            .into_iter()
+            .flatten()
+            .copied()
+            .find(|&j| j != i);
     }
     // Several closed chains, or an open one beside closed ones.
     let mut met = vec![false; ends.len()];
@@ -164,6 +180,16 @@ fn plain_chain(ends: &[[u32; 2]], members: &[usize]) -> Result<Chain, Error> {
 pub(crate) struct EdgesAt(HashMap<u32, Vec<usize>>);
 
 impl EdgesAt {
+    #[cfg_attr(
+        not(test),
+        deny(
+            clippy::indexing_slicing,
+            clippy::arithmetic_side_effects,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::string_slice
+        )
+    )]
     pub(crate) fn of(ends: &[[u32; 2]]) -> EdgesAt {
         let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
         for (i, &[a, b]) in ends.iter().enumerate() {
@@ -178,6 +204,16 @@ impl EdgesAt {
 
 /// How many edges an open chain passes from its free end `end` before it
 /// reaches the first edge in `ends`, whose edges `at` holds by vertex.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
 pub(crate) fn edges_to_first(ends: &[[u32; 2]], at: &EdgesAt, end: u32) -> usize {
     let (mut vertex, mut from) = (end, usize::MAX);
     for passed in 0..ends.len() {
@@ -186,11 +222,10 @@ pub(crate) fn edges_to_first(ends: &[[u32; 2]], at: &EdgesAt, end: u32) -> usize
         match next {
             Some(0) | None => return passed,
             Some(i) => {
-                vertex = if ends[i][0] == vertex {
-                    ends[i][1]
-                } else {
-                    ends[i][0]
+                let Some(&[a, b]) = ends.get(i) else {
+                    return passed;
                 };
+                vertex = if a == vertex { b } else { a };
                 from = i;
             }
         }

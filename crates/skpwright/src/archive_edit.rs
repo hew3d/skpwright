@@ -259,7 +259,11 @@ impl ArchiveDocument {
                     .unwrap_or(false)
             })
             .ok_or_else(|| missing(&format!("material {name:?}")))?;
-        let xml = String::from_utf8_lossy(self.entry(&entry).unwrap()).into_owned();
+        let xml = String::from_utf8_lossy(
+            self.entry(&entry)
+                .ok_or_else(|| missing(&format!("material {name:?}")))?,
+        )
+        .into_owned();
         let mut out = xml.clone();
         // A texture that is not colorized reads `avgColor` as its color
         // (§16.6); the color attributes are its second color.

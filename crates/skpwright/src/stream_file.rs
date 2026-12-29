@@ -9,6 +9,17 @@
 //! Fields whose meaning is not decoded are kept as the bytes they hold
 //! (`SKP_FORMAT.md` §15 lists them); nothing in a file is skipped.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use crate::budget::Budget;
 use crate::constants::StreamField;
 use crate::model::Error;
@@ -1209,12 +1220,24 @@ fn camera_ptr(ar: &mut Ar, p: &mut Ptr) -> R {
     }
 }
 
+/// The part `at` of a buffer or list, at a length the release's layouts
+/// or the loop over it keep inside.
+fn part<'v, T, I: std::slice::SliceIndex<[T]>>(
+    ar: &Ar,
+    v: &'v mut [T],
+    at: I,
+) -> R<&'v mut I::Output> {
+    let len = v.len();
+    v.get_mut(at)
+        .ok_or_else(|| ar.layout_err(format!("a layout reaches past the {len} held at its place")))
+}
+
 /// A constant run of bytes: whole in 2017, without its last (zero) byte
 /// in a release before it (§14, [`Release::run_len`]). The bytes a
 /// release does not hold stay as they are.
 fn run(ar: &mut Ar, v: &mut [u8]) -> R {
     let n = ar.release().run_len(v.len());
-    ar.bytes(&mut v[..n])
+    ar.bytes(part(ar, v, ..n)?)
 }
 
 fn drawbase(ar: &mut Ar, v: &mut Drawbase) -> R {
@@ -1235,9 +1258,9 @@ fn attr_value(ar: &mut Ar, v: &mut AttrVal, depth: u32) -> R {
     match v {
         AttrVal::Nil => Ok(()),
         AttrVal::I32(x) => {
-            let mut u = *x as u32;
+            let mut u = u32::from_le_bytes(x.to_le_bytes());
             ar.u32(&mut u)?;
-            *x = u as i32;
+            *x = i32::from_le_bytes(u.to_le_bytes());
             Ok(())
         }
         AttrVal::F32(x) => {
@@ -1268,9 +1291,9 @@ fn attr_value(ar: &mut Ar, v: &mut AttrVal, depth: u32) -> R {
                     ar.grow::<AttrVal>(1)?;
                     items.push(AttrVal::Nil);
                 }
-                let e = &mut items[i];
+                let e = part(ar, items, i)?;
                 value_type(ar, e)?;
-                attr_value(ar, e, depth + 1)?;
+                attr_value(ar, e, depth.saturating_add(1))?;
             }
             Ok(())
         }
@@ -1335,7 +1358,7 @@ fn camera(ar: &mut Ar, v: &mut Camera17) -> R {
     ar.u16(&mut v.one)?;
     ar.str(&mut v.description)?;
     let n = ar.release().camera_tail_len();
-    ar.bytes(&mut v.tail[..n])
+    ar.bytes(part(ar, &mut v.tail, ..n)?)
 }
 
 fn material(ar: &mut Ar, v: &mut Material17) -> R {
@@ -1477,7 +1500,7 @@ fn definition(ar: &mut Ar, v: &mut Def17) -> R {
     // the kind (§7.1).
     ar.bytes(&mut v.mid[..25])?;
     let n = ar.release().space_run_len();
-    ar.bytes(&mut v.mid[25..25 + n])?;
+    ar.bytes(part(ar, &mut v.mid[25..], ..n)?)?;
     if ar.release().definition_has_bits() {
         ar.bytes(&mut v.mid[28..35])?;
     } else {
@@ -1532,7 +1555,7 @@ fn shadow(ar: &mut Ar, v: &mut Shadow17, model: bool) -> R {
     ar.f64(&mut v.tz_offset)?;
     ar.f64s(&mut v.north)?;
     let n = if model { 13 } else { v.tail.len() };
-    ar.bytes(&mut v.tail[..n])
+    ar.bytes(part(ar, &mut v.tail, ..n)?)
 }
 
 fn axes(ar: &mut Ar, v: &mut Axes17) -> R {
@@ -1646,7 +1669,7 @@ fn style(ar: &mut Ar, v: &mut Style17) -> R {
             ar.grow::<StyleItem>(1)?;
             v.items.push(StyleItem::default());
         }
-        let item = &mut v.items[i];
+        let item = part(ar, &mut v.items, i)?;
         ar.u32(&mut item.id)?;
         if item.id == ITEM_STROKES {
             strokes(ar, item)?;
@@ -1815,7 +1838,7 @@ fn photo(ar: &mut Ar, v: &mut BackgroundImage17) -> R {
         return ar.ptr_to(&mut v.image, DIB);
     }
     let n = rel.photo_tail_len();
-    ar.bytes(&mut v.tail[..n])
+    ar.bytes(part(ar, &mut v.tail, ..n)?)
 }
 
 /// A dimension's font, alignment and arrow (§10.11), held from release
@@ -1994,7 +2017,7 @@ pub(crate) fn layout(ar: &mut Ar, b: &mut Body) -> R {
             pre(ar, &mut v.pre)?;
             ar.str(&mut v.name)?;
             let n = ar.release().font_tail_len();
-            ar.bytes(&mut v.tail[..n])
+            ar.bytes(part(ar, &mut v.tail, ..n)?)
         }
         Body::Dimension(v) => {
             pre(ar, &mut v.pre)?;
@@ -2285,7 +2308,7 @@ fn option_sets(ar: &mut Ar, f: &mut File17) -> R {
             ar.grow::<OptionSet>(1)?;
             f.option_sets.push(OptionSet::default());
         }
-        let s = &mut f.option_sets[i];
+        let s = part(ar, &mut f.option_sets, i)?;
         ar.str(&mut s.name)?;
         entries(ar, &mut s.entries)?;
     }
@@ -2302,13 +2325,13 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
         return Err(unsupported(Some(Release::R2021), &f.version.text()));
     }
     ar.place(StreamField::Root0);
-    for v in f.root[..rel.root_words()].iter_mut() {
+    for v in part(ar, &mut f.root, ..rel.root_words())?.iter_mut() {
         ar.u32(v)?;
     }
     ar.ptr_to(&mut f.thumbnail, DIB)?;
     let n = rel.thumbnail_run_len();
     ar.place(StreamField::B15);
-    ar.bytes(&mut f.b15[..n])?;
+    ar.bytes(part(ar, &mut f.b15, ..n)?)?;
     ar.place(StreamField::OptionsName);
     ar.str(&mut f.options_name)?;
     if rel.has_option_sets() {
@@ -2325,7 +2348,7 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     rendering(ar, &mut f.rendering)?;
     let n = rel.rendering_tail_len();
     let at = ar.pos();
-    ar.bytes(&mut f.rendering_tail[..n])?;
+    ar.bytes(part(ar, &mut f.rendering_tail, ..n)?)?;
     ar.rendering_tail_constant(at, n);
     ar.place(StreamField::SpaceDrawbase);
     space(ar, &mut f.space)?;
@@ -2340,17 +2363,17 @@ fn archive(ar: &mut Ar, f: &mut File17) -> R {
     axes(ar, &mut f.axes)?;
     ar.place(StreamField::Z70);
     if rel.option_sets_after_axes() {
-        let n = 63 + rel.options_tail_len();
+        let n = rel.options_tail_len();
         ar.bytes(&mut f.z70[..63])?;
         option_sets(ar, f)?;
-        ar.bytes(&mut f.z70[63..n])?;
+        ar.bytes(part(ar, &mut f.z70[63..], ..n)?)?;
     } else {
         run(ar, &mut f.z70)?;
     }
     ar.ptr_to(&mut f.dimension_font, FONT)?;
     let (a, b) = rel.dimension_defaults_range();
     ar.place(StreamField::DimensionDefaults);
-    ar.bytes(&mut f.dimension_defaults[a..b])?;
+    ar.bytes(part(ar, &mut f.dimension_defaults, a..b)?)?;
     ar.ptr_to(&mut f.text_font, FONT)?;
     ar.place(StreamField::TextDefaults);
     if rel.has_screen_text() {
@@ -2557,7 +2580,7 @@ impl File17 {
             // byte. Anywhere else, bytes left over mean the layout read
             // too little.
             if ar.remaining() >= SLACK_BLOCK
-                || !(ar.pos() + ar.remaining()).is_multiple_of(SLACK_BLOCK)
+                || !(ar.pos().saturating_add(ar.remaining())).is_multiple_of(SLACK_BLOCK)
             {
                 return Err(Error::damaged(format!(
                     "{} bytes follow the last record, at {:#x}",
@@ -2923,7 +2946,9 @@ fn write_flat_inner(
     ar.set_eight_bit(f.eight_bit);
     ar.set_schema("CVersionMap", 0);
     for (name, schema) in map {
-        ar.set_schema(&name.text(), *schema as u16);
+        let schema = u16::try_from(*schema)
+            .map_err(|_| Error::limit(format!("schema {schema} of {} exceeds u16", name.text())))?;
+        ar.set_schema(&name.text(), schema);
     }
     for (class, schema) in &f.declared {
         ar.set_schema(class, *schema);
@@ -3039,8 +3064,9 @@ impl Untaken {
     /// The first member of `on`, the list of vertex `v`, not yet `used`.
     pub(crate) fn at(&mut self, v: u32, on: &[usize], used: &[bool]) -> Option<usize> {
         let from = self.0.entry(v).or_insert(0);
-        while on.get(*from).is_some_and(|&i| used[i]) {
-            *from += 1;
+        // A place past `used` is no member: it is passed over.
+        while on.get(*from).is_some_and(|&i| used.get(i) != Some(&false)) {
+            *from = from.saturating_add(1);
         }
         on.get(*from).copied()
     }
@@ -3060,11 +3086,16 @@ pub(crate) fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
             at_vertex.entry(v[1]).or_default().push(i);
         }
     }
+    // bound: a curve here has a member: `curve_ends` lists an edge before
+    // the curve has a list, and the views return before an empty one.
+    #[allow(clippy::indexing_slicing)]
     let first = members[0];
     let closed = at_vertex.values().all(|on| on.len() != 1);
     if closed {
-        let next = at_vertex[&first.1[0]].iter().find(|&&i| i != 0);
-        return (first.0, next.map_or(first.0, |&i| members[i].0));
+        let next = (at_vertex.get(&first.1[0]))
+            .and_then(|on| on.iter().find(|&&i| i != 0))
+            .and_then(|&i| members.get(i));
+        return (first.0, next.map_or(first.0, |m| m.0));
     }
     // One record of the members walked serves both walks. On an open
     // chain the two sides of the first member share no member, so it
@@ -3074,19 +3105,23 @@ pub(crate) fn chain_ends(members: &[(u32, [u32; 2])]) -> (u32, u32) {
     // two edges, as every such curve of SketchUp's saves does.
     let mut used = vec![false; members.len()];
     let mut untaken = Untaken::default();
-    let mut walk = |side: usize| {
-        let (mut cur, mut at) = (0, first.1[side]);
-        used[0] = true;
-        while let Some(i) = untaken.at(at, &at_vertex[&at], &used) {
-            used[i] = true;
-            let v = members[i].1;
+    let mut walk = |from: u32| {
+        let (mut cur, mut at) = (0, from);
+        if let Some(u) = used.first_mut() {
+            *u = true;
+        }
+        while let Some(i) = (at_vertex.get(&at)).and_then(|on| untaken.at(at, on, &used)) {
+            let (Some(u), Some(&(_, v))) = (used.get_mut(i), members.get(i)) else {
+                break;
+            };
+            *u = true;
             at = if v[0] == at { v[1] } else { v[0] };
             cur = i;
         }
-        members[cur].0
+        members.get(cur).map_or(first.0, |m| m.0)
     };
-    let a = walk(0);
-    let z = walk(1);
+    let a = walk(first.1[0]);
+    let z = walk(first.1[1]);
     (a, z)
 }
 
@@ -3114,7 +3149,10 @@ fn arc_end_edges(
     let (x, y) = ([p[6], p[7], p[8]], [p[11], p[12], p[13]]);
     let place = |v: &[u32; 2]| -> Option<f64> {
         let (a, b) = (points.get(&v[0])?, points.get(&v[1])?);
-        let middle: [f64; 3] = std::array::from_fn(|k| (a[k] + b[k]) / 2.0);
+        let mut middle = *a;
+        for (m, q) in middle.iter_mut().zip(b) {
+            *m = (*m + q) / 2.0;
+        }
         let angle = crate::mesh::arc_parameter([p[0], p[1], p[2]], x, y, middle);
         Some((angle - half + PI).rem_euclid(TAU) - PI)
     };
@@ -3134,8 +3172,11 @@ fn arc_end_edges(
 /// A camera as a release before 4 holds it (§14,
 /// [`Release::camera_is_object`]): the unit direction from the eye to
 /// the target in place of the target.
+// bound: the offsets are the constants 0 to 40 plus at most 8, and
+// `32 + 8 * k` with `k` below 3, all inside the 137 bytes of the body.
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 pub(crate) fn camera_direction(c: &mut Camera17) {
-    let f = |b: &[u8; 137], o: usize| f64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let f = |b: &[u8; 137], o: usize| f64::from_le_bytes(std::array::from_fn(|i| b[o + i]));
     let eye = [f(&c.body, 0), f(&c.body, 8), f(&c.body, 16)];
     let target = [f(&c.body, 24), f(&c.body, 32), f(&c.body, 40)];
     let d = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
@@ -3201,33 +3242,31 @@ pub(crate) fn describe(f: &File17, budget: &Budget) -> Result<String, Error> {
     };
     let mut out = String::with_capacity(text.len() / 3);
     let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
+    while let Some(&line) = lines.get(i) {
+        let first = i.saturating_add(1);
         if line.ends_with('[') {
-            let mut j = i + 1;
-            while j < lines.len() && number(lines[j]) {
-                j += 1;
+            let mut j = first;
+            while lines.get(j).is_some_and(|l| number(l)) {
+                j = j.saturating_add(1);
             }
-            let closes = lines
-                .get(j)
-                .map(|l| l.trim().starts_with(']'))
-                .unwrap_or(false);
-            if closes && j > i + 1 {
-                let values: Vec<&str> = lines[i + 1..j]
-                    .iter()
-                    .map(|l| l.trim().trim_end_matches(','))
-                    .collect();
-                out.push_str(line);
-                out.push_str(&values.join(", "));
-                out.push_str(lines[j].trim());
-                out.push('\n');
-                i = j + 1;
-                continue;
+            if let (Some(held), Some(close)) = (lines.get(first..j), lines.get(j)) {
+                if !held.is_empty() && close.trim().starts_with(']') {
+                    let values: Vec<&str> = held
+                        .iter()
+                        .map(|l| l.trim().trim_end_matches(','))
+                        .collect();
+                    out.push_str(line);
+                    out.push_str(&values.join(", "));
+                    out.push_str(close.trim());
+                    out.push('\n');
+                    i = j.saturating_add(1);
+                    continue;
+                }
             }
         }
         out.push_str(line);
         out.push('\n');
-        i += 1;
+        i = first;
     }
     Ok(out)
 }
@@ -3245,7 +3284,7 @@ struct Charged<'a> {
 impl std::fmt::Write for Charged<'_> {
     fn write_str(&mut self, s: &str) -> std::fmt::Result {
         self.level = match s {
-            "    " => self.level + 1,
+            "    " => self.level.saturating_add(1),
             _ if s.ends_with('\n') => 0,
             _ => self.level,
         };

@@ -4,6 +4,17 @@
 //!
 //! Port of the walk/tag-detection functions in `tools/skpwalk.py`.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 
 use crate::budget::Budget;
@@ -22,17 +33,17 @@ fn is_geom_class(name: &[u8]) -> bool {
     GEOM_CLASSES.contains(&name)
 }
 
+/// The `N` bytes at `off`, or none where the slice ends first.
+fn bytes_at<const N: usize>(d: &[u8], off: usize) -> Option<[u8; N]> {
+    d.get(off..)?.get(..N)?.try_into().ok()
+}
+
 fn u16le(d: &[u8], off: usize) -> Option<u16> {
-    d.get(off..off + 2)
-        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+    bytes_at::<2>(d, off).map(u16::from_le_bytes)
 }
 
 fn f64le(d: &[u8], off: usize) -> Option<f64> {
-    d.get(off..off + 8).map(|b| {
-        let mut a = [0u8; 8];
-        a.copy_from_slice(b);
-        f64::from_le_bytes(a)
-    })
+    bytes_at::<8>(d, off).map(f64::from_le_bytes)
 }
 
 /// One walked geometry run: its start offset, the archive's full store map
@@ -66,10 +77,7 @@ const MAX_PLAUSIBLE_LIST_COUNT: usize = 1_000_000;
 /// edge-uses are NOT list elements; pid-stress declares exactly 2,703×18 =
 /// 48,654; nested-component's inner definition 19 = 18 + 1 child instance).
 fn list_frame(d: &[u8], start: usize) -> Option<usize> {
-    if start < 4 {
-        return None;
-    }
-    let n = u32::from_le_bytes([d[start - 4], d[start - 3], d[start - 2], d[start - 1]]) as usize;
+    let n = u32::from_le_bytes(bytes_at::<4>(d, start.checked_sub(4)?)?) as usize;
     if (1..=MAX_PLAUSIBLE_LIST_COUNT).contains(&n) {
         Some(n)
     } else {
@@ -85,12 +93,14 @@ fn list_frame(d: &[u8], start: usize) -> Option<usize> {
 /// declares 24, its instance's def-ref is 23; two-components 22/88 → 21/87;
 /// mixed-definition 90 → 89 — see the Phase 1.2 harvest in the plan).
 fn list_decl(d: &[u8], start: usize) -> Option<usize> {
-    if start < 10 || d[start - 6] != 0 || d[start - 5] != 0 {
+    // The ten bytes before the list: the declared u32, two zero bytes, the count.
+    let [v0, v1, v2, v3, z0, z1, ..] = bytes_at::<10>(d, start.checked_sub(10)?)?;
+    if z0 != 0 || z1 != 0 {
         return None;
     }
-    let v = u32::from_le_bytes([d[start - 10], d[start - 9], d[start - 8], d[start - 7]]) as usize;
+    let v = u32::from_le_bytes([v0, v1, v2, v3]) as usize;
     if (2..=MAX_PLAUSIBLE_LIST_COUNT).contains(&v) {
-        Some(v - 1)
+        Some(v.saturating_sub(1))
     } else {
         None
     }
@@ -134,27 +144,29 @@ struct Hdr {
 /// big-tag false-positive shape and no genuine pid ≤ 0xFF exists in any
 /// corpus file). Returns `(pid, field length incl. the 3 lead bytes)`.
 fn pid_field(d: &[u8], p: usize) -> Option<(u32, usize)> {
-    if p + 3 > d.len() || d[p] != 0 || d[p + 1] != 0 {
+    let [z0, z1, mask, ..] = d.get(p..)? else {
+        return None;
+    };
+    if *z0 != 0 || *z1 != 0 {
         return None;
     }
-    let mask = d[p + 2];
+    let mask = *mask;
     if !(0x02..=0x07).contains(&mask) {
         return None;
     }
     let width = mask.count_ones() as usize;
-    let stored = d.get(p + 3..p + 3 + width)?;
+    let stored = d.get(p.checked_add(3)?..)?.get(..width)?;
     if stored.contains(&0) {
         return None; // canonical encodings only
     }
     let mut pid = 0u32;
-    let mut i = 0;
-    for k in 0..3 {
-        if mask & (1 << k) != 0 {
-            pid |= u32::from(stored[i]) << (8 * k);
-            i += 1;
+    let mut bytes = stored.iter();
+    for (bit, shift) in (0u8..).zip([0u32, 8, 16]) {
+        if mask & (1 << bit) != 0 {
+            pid |= u32::from(*bytes.next()?) << shift;
         }
     }
-    Some((pid, 3 + width))
+    Some((pid, width.saturating_add(3)))
 }
 
 fn candidate_headers(d: &[u8], budget: &Budget) -> Vec<Hdr> {
@@ -164,12 +176,14 @@ fn candidate_headers(d: &[u8], budget: &Budget) -> Vec<Hdr> {
         return out;
     }
     let mut off = 0usize;
-    while off + 7 <= n {
-        let v = u16::from_le_bytes([d[off], d[off + 1]]);
+    while off.saturating_add(7) <= n {
+        let Some(v) = u16le(d, off) else {
+            break;
+        };
         // 0xFFFF is the MFC new-class tag: `FF FF <schema:u16> <namelen:u16>`
         // shadows this pattern for 5- and 7-char class names (§4i).
         if (v & 0x8000) != 0 && v != 0xFFFF {
-            if let Some((pid, flen)) = pid_field(d, off + 2) {
+            if let Some((pid, flen)) = pid_field(d, off.saturating_add(2)) {
                 if budget.reserve_of::<Hdr>(1).is_err() {
                     break;
                 }
@@ -177,13 +191,13 @@ fn candidate_headers(d: &[u8], budget: &Budget) -> Vec<Hdr> {
                     off,
                     tag: v,
                     pid,
-                    len: 2 + flen,
+                    len: flen.saturating_add(2),
                 });
-                off += 2 + flen;
+                off = off.saturating_add(flen.saturating_add(2));
                 continue;
             }
         }
-        off += 1;
+        off = off.saturating_add(1);
     }
     out
 }
@@ -200,10 +214,15 @@ fn detect_geometry_tags(d: &[u8], budget: &Budget) -> HashMap<usize, String> {
     let entities = candidate_headers(d, budget);
     // Two passes over the headers. Each names three tags at most, and a
     // table holds a tag once.
-    let rows = (3 * entities.len()).min(0x8000);
-    let row = size_of::<(usize, String)>() + 2 * size_of::<(usize, u32)>() + "CEdgeUse".len();
-    let paid = budget.charge(2 * entities.len());
-    if paid.and_then(|()| budget.reserve(rows * row)).is_err() {
+    let rows = entities.len().saturating_mul(3).min(0x8000);
+    let row = size_of::<(usize, String)>()
+        .saturating_add(size_of::<(usize, u32)>().saturating_mul(2))
+        .saturating_add("CEdgeUse".len());
+    let paid = budget.charge(entities.len().saturating_mul(2));
+    if paid
+        .and_then(|()| budget.reserve(rows.saturating_mul(row)))
+        .is_err()
+    {
         return tags;
     }
 
@@ -213,36 +232,43 @@ fn detect_geometry_tags(d: &[u8], budget: &Budget) -> HashMap<usize, String> {
     } in &entities
     {
         let idx = (v & 0x7FFF) as usize;
-        let body_start = off + len;
-        if body_start + 24 > d.len() {
+        let body_start = off.saturating_add(len);
+        if body_start.saturating_add(24) > d.len() {
             continue;
         }
-        let (c0, c1, c2) = (
-            f64le(d, body_start).unwrap(),
-            f64le(d, body_start + 8).unwrap(),
-            f64le(d, body_start + 16).unwrap(),
-        );
+        let (Some(c0), Some(c1), Some(c2)) = (
+            f64le(d, body_start),
+            f64le(d, body_start.saturating_add(8)),
+            f64le(d, body_start.saturating_add(16)),
+        ) else {
+            continue;
+        };
         let coord_ok = [c0, c1, c2]
             .iter()
             .all(|&v| v == 0.0 || (1e-4 < v.abs() && v.abs() < 1e4));
         if coord_ok {
-            *verts.entry(idx).or_insert(0) += 1;
+            let count = verts.entry(idx).or_insert(0);
+            *count = count.saturating_add(1);
             continue;
         }
         // face? plane must be a real unit normal AND be followed by a CLoop tag.
-        let nb = body_start + 10;
-        let nrm = match (f64le(d, nb), f64le(d, nb + 8), f64le(d, nb + 16)) {
+        let nb = body_start.saturating_add(10);
+        let nrm = match (
+            f64le(d, nb),
+            f64le(d, nb.saturating_add(8)),
+            f64le(d, nb.saturating_add(16)),
+        ) {
             (Some(a), Some(b), Some(c)) => [a, b, c],
             _ => continue,
         };
         let mag = (nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]).sqrt();
         let unit = nrm.iter().all(|c| c.abs() <= 1.0001) && (mag - 1.0).abs() < 1e-6;
-        let p = body_start + 10 + 32 + 4;
+        let p = body_start.saturating_add(46);
         let ct = u16le(d, p).unwrap_or(0);
         if unit && (ct & 0x8000) != 0 && !verts.contains_key(&idx) {
             tags.insert(idx, "CFace".to_string());
             tags.insert((ct & 0x7FFF) as usize, "CLoop".to_string());
-            let et = u16le(d, p + 7).unwrap_or(0);
+            let et = u16le(d, p.saturating_add(7)).unwrap_or(0);
             if et & 0x8000 != 0 {
                 tags.insert((et & 0x7FFF) as usize, "CEdgeUse".to_string());
             }
@@ -263,17 +289,19 @@ fn detect_geometry_tags(d: &[u8], budget: &Budget) -> HashMap<usize, String> {
         if verts.contains_key(&idx) || tags.contains_key(&idx) || edges.contains_key(&idx) {
             continue;
         }
-        let body_start = off + len;
+        let body_start = off.saturating_add(len);
         // v0 slot: preamble already consumed (len), then the 10-byte drawbase.
-        let v0 = body_start + 10;
+        let v0 = body_start.saturating_add(10);
         let inline_vertex_evidence = match u16le(d, v0) {
             Some(w) if (w & 0x8000) != 0 && w != 0xFFFF => {
-                pid_field(d, v0 + 2).is_some() && verts.contains_key(&((w & 0x7FFF) as usize))
+                pid_field(d, v0.saturating_add(2)).is_some()
+                    && verts.contains_key(&((w & 0x7FFF) as usize))
             }
             _ => false,
         };
         if inline_vertex_evidence {
-            *edges.entry(idx).or_insert(0) += 1;
+            let count = edges.entry(idx).or_insert(0);
+            *count = count.saturating_add(1);
         }
     }
     for idx in verts.keys() {
@@ -292,13 +320,15 @@ fn lazy_def_start(d: &[u8], body_off: usize, back: usize) -> Option<usize> {
         return None;
     }
     let low = body_off.saturating_sub(back);
-    let mut p = body_off - 6;
+    let mut p = body_off.saturating_sub(6);
     loop {
-        if d.get(p) == Some(&0xFF) && d.get(p + 1) == Some(&0xFF) {
-            if let Some(nlen) = u16le(d, p + 4).map(|n| n as usize) {
+        if d.get(p) == Some(&0xFF) && d.get(p.saturating_add(1)) == Some(&0xFF) {
+            if let Some(nlen) = u16le(d, p.saturating_add(4)).map(|n| n as usize) {
+                let name_at = p.saturating_add(6);
                 if (3..=40).contains(&nlen)
-                    && p + 6 + nlen == body_off
-                    && d.get(p + 6..p + 6 + nlen).is_some_and(is_geom_class)
+                    && name_at.saturating_add(nlen) == body_off
+                    && d.get(name_at..name_at.saturating_add(nlen))
+                        .is_some_and(is_geom_class)
                 {
                     return Some(p);
                 }
@@ -307,7 +337,7 @@ fn lazy_def_start(d: &[u8], body_off: usize, back: usize) -> Option<usize> {
         if p == low {
             break;
         }
-        p -= 1;
+        p = p.saturating_sub(1);
     }
     None
 }
@@ -322,7 +352,7 @@ fn geometry_start(d: &[u8], budget: &Budget) -> Option<usize> {
     budget.charge(n).ok()?;
     let mut markers: Vec<(usize, usize)> = Vec::new();
     let mut off = 0usize;
-    while off + 5 <= n {
+    while off.saturating_add(5) <= n {
         if let Some((pid, _flen)) = pid_field(d, off) {
             // Plausibility bound: u16-range pids of real early geometry sit
             // well under 0x4000 (ported heuristic); pids past u16 (mask has
@@ -337,24 +367,25 @@ fn geometry_start(d: &[u8], budget: &Budget) -> Option<usize> {
                     .ok()?;
                 if let Some(lazy) = lazy_def_start(d, off, LAZY_BACK) {
                     markers.push((lazy, off));
-                } else if off >= 2 {
-                    let tag = u16le(d, off - 2).unwrap_or(0);
+                } else if let Some(prev) = off.checked_sub(2) {
+                    let tag = u16le(d, prev).unwrap_or(0);
                     if (tag & 0x8000) != 0 && tag != 0xFFFF {
-                        markers.push((off - 2, off));
+                        markers.push((prev, off));
                     }
                 }
             }
         }
-        off += 1;
-    }
-    if markers.is_empty() {
-        return None;
+        off = off.saturating_add(1);
     }
     markers.sort();
+    let (&first, rest) = markers.split_first()?;
     let mut clusters: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut cur = vec![markers[0]];
-    for &m in &markers[1..] {
-        if m.0 - cur.last().unwrap().0 <= 2048 {
+    let mut cur = vec![first];
+    for &m in rest {
+        if cur
+            .last()
+            .is_some_and(|last| m.0.saturating_sub(last.0) <= 2048)
+        {
             cur.push(m);
         } else {
             clusters.push(std::mem::take(&mut cur));
@@ -362,7 +393,10 @@ fn geometry_start(d: &[u8], budget: &Budget) -> Option<usize> {
         }
     }
     clusters.push(cur);
-    clusters.into_iter().max_by_key(|c| c.len()).map(|c| c[0].0)
+    clusters
+        .into_iter()
+        .max_by_key(|c| c.len())
+        .and_then(|c| c.first().map(|m| m.0))
 }
 
 /// If `p` starts a lazy new-class record (`FF FF <schema:u16> <namelen:u16>
@@ -375,26 +409,27 @@ fn lazy_header_pid(d: &[u8], p: usize) -> Option<u32> {
     if u16le(d, p)? != 0xFFFF {
         return None;
     }
-    let nlen = u16le(d, p + 4)? as usize;
+    let nlen = u16le(d, p.checked_add(4)?)? as usize;
     if !(3..=40).contains(&nlen) {
         return None;
     }
-    let name = d.get(p + 6..p + 6 + nlen)?;
-    if name[0] != b'C' || !name.iter().all(|b| b.is_ascii_alphanumeric()) {
+    let name_at = p.checked_add(6)?;
+    let name = d.get(name_at..)?.get(..nlen)?;
+    if name.first() != Some(&b'C') || !name.iter().all(|b| b.is_ascii_alphanumeric()) {
         return None;
     }
-    pid_field(d, p + 6 + nlen).map(|(pid, _)| pid)
+    pid_field(d, name_at.checked_add(nlen)?).map(|(pid, _)| pid)
 }
 
 /// The pid carried by the entity header at `p` (class-ref or lazy new-class
 /// def), if `p` is a header at all.
 fn header_pid(d: &[u8], p: usize) -> Option<u32> {
-    if p + 7 > d.len() {
+    if p.saturating_add(7) > d.len() {
         return None;
     }
-    let v = u16::from_le_bytes([d[p], d[p + 1]]);
+    let v = u16le(d, p)?;
     if (v & 0x8000) != 0 && v != 0xFFFF {
-        return pid_field(d, p + 2).map(|(pid, _)| pid);
+        return pid_field(d, p.saturating_add(2)).map(|(pid, _)| pid);
     }
     lazy_header_pid(d, p)
 }
@@ -424,7 +459,7 @@ fn list_candidates(d: &[u8], budget: &Budget) -> Vec<usize> {
             continue;
         }
         let def_sig = list_decl(d, p).is_some();
-        let root_sig = &d[p - 12..p - 8] == b"IEND";
+        let root_sig = d.get(p.saturating_sub(12)..p.saturating_sub(8)) == Some(b"IEND".as_slice());
         if !def_sig && !root_sig {
             continue;
         }
@@ -441,13 +476,15 @@ fn list_candidates(d: &[u8], budget: &Budget) -> Vec<usize> {
 
 /// Is `p` the start of an entity header (class-ref entity or lazy geometry def)?
 fn is_header(d: &[u8], p: usize) -> bool {
-    if p + 7 > d.len() {
+    if p.saturating_add(7) > d.len() {
         return false;
     }
-    let v = u16::from_le_bytes([d[p], d[p + 1]]);
+    let Some(v) = u16le(d, p) else {
+        return false;
+    };
     // 0xFFFF has the high bit set but is the new-class tag — handled below,
     // never a class-ref entity (§4i's false-positive lesson).
-    if (v & 0x8000) != 0 && v != 0xFFFF && pid_field(d, p + 2).is_some() {
+    if (v & 0x8000) != 0 && v != 0xFFFF && pid_field(d, p.saturating_add(2)).is_some() {
         return true; // class-ref entity
     }
     lazy_header_pid(d, p).is_some()
@@ -456,10 +493,14 @@ fn is_header(d: &[u8], p: usize) -> bool {
 /// Next header offset in `[from, from+window)`, if any; a unit for each
 /// offset looked at, and none found where the budget is spent.
 fn next_header(d: &[u8], from: usize, window: usize, budget: &Budget) -> Option<usize> {
-    let end = (from + window).min(d.len());
+    let end = from.saturating_add(window).min(d.len());
     let found = (from..end).find(|&p| is_header(d, p));
     budget
-        .charge(found.map_or(end, |p| p + 1).saturating_sub(from))
+        .charge(
+            found
+                .map_or(end, |p| p.saturating_add(1))
+                .saturating_sub(from),
+        )
         .ok()?;
     found
 }
@@ -498,12 +539,13 @@ pub(crate) fn walk_definitions(d: &[u8], budget: &Budget) -> Vec<Run> {
     };
     let mut seen = std::collections::HashSet::new();
     while let Some(p) = pos {
-        if p >= n - 7 || seen.contains(&p) {
+        if p >= n.saturating_sub(7) || seen.contains(&p) {
             break;
         }
         // The run, its first slot, and the notes that are its own: framing,
         // anchor and truncation.
-        let own = size_of::<(Run, Slot, usize)>() + 3 * size_of::<crate::Diagnostic>();
+        let own = size_of::<(Run, Slot, usize)>()
+            .saturating_add(size_of::<crate::Diagnostic>().saturating_mul(3));
         if budget.charge(1).and_then(|()| budget.reserve(own)).is_err() {
             break;
         }
@@ -526,9 +568,9 @@ pub(crate) fn walk_definitions(d: &[u8], budget: &Budget) -> Vec<Run> {
                                                   // declared owner index (both come from the same prelude).
         let def_index = frame.and_then(|_| list_decl(d, p));
         let declared = frame.unwrap_or(usize::MAX);
-        while objs.len() < declared && budget.spent().is_none() && ar.pos < n - 7 {
+        while objs.len() < declared && budget.spent().is_none() && ar.pos < n.saturating_sub(7) {
             if !is_header(d, ar.pos) {
-                match next_header(d, ar.pos + 1, 31, budget) {
+                match next_header(d, ar.pos.saturating_add(1), 31, budget) {
                     // range(pos+1, pos+32) => window of 31 past pos+1
                     Some(nx) => ar.pos = nx,
                     None => break,
@@ -556,10 +598,11 @@ pub(crate) fn walk_definitions(d: &[u8], budget: &Budget) -> Vec<Run> {
                     // failed read left the cursor (a deep stall can leave
                     // ar.pos ahead of stall.pos) — guarantees every resync
                     // moves strictly forward, so this cannot loop.
-                    let scan_from = stall.pos.max(ar.pos) + 1;
+                    let scan_from = stall.pos.max(ar.pos).saturating_add(1);
                     match next_header(d, scan_from, RESYNC_WINDOW, budget) {
                         Some(nx) => {
-                            let note = size_of::<crate::Diagnostic>() + stall.class.len();
+                            let note =
+                                size_of::<crate::Diagnostic>().saturating_add(stall.class.len());
                             if budget.reserve(note).is_err() {
                                 break;
                             }
@@ -599,7 +642,7 @@ pub(crate) fn walk_definitions(d: &[u8], budget: &Budget) -> Vec<Run> {
         // (`candidates` is in file order, so the first one past `end` is a
         // binary search away; a linear scan here grew with the number of
         // lists in the file.)
-        pos = next_header(d, end + 1, 1499, budget).or_else(|| {
+        pos = next_header(d, end.saturating_add(1), 1499, budget).or_else(|| {
             candidates
                 .get(candidates.partition_point(|&c| c <= end))
                 .copied()

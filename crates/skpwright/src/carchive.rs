@@ -13,6 +13,17 @@
 //!
 //! Port of `tools/carchive.py`.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+
 use std::collections::HashMap;
 
 use crate::budget::Budget;
@@ -244,7 +255,7 @@ impl<'a> CArchive<'a> {
             for _ in 0..base {
                 ar.map.push(Slot::Pad);
             }
-            ar.slots_reserved += base;
+            ar.slots_reserved = ar.slots_reserved.saturating_add(base);
         }
         ar
     }
@@ -300,7 +311,7 @@ impl<'a> CArchive<'a> {
         if self.map.try_reserve(n).is_err() {
             return Err(Stall::new(OUT_OF_MEMORY, self.pos, self.map.len()));
         }
-        self.slots_reserved = self.slots_reserved.max(self.map.len()) + n;
+        self.slots_reserved = self.slots_reserved.max(self.map.len()).saturating_add(n);
         Ok(())
     }
 
@@ -311,7 +322,7 @@ impl<'a> CArchive<'a> {
     fn push_slot(&mut self, slot: Slot, at: usize) -> Result<(), Stall> {
         if self.map.len() >= self.slots_reserved {
             self.grow::<Slot>(1)?;
-            self.slots_reserved = self.map.len() + 1;
+            self.slots_reserved = self.map.len().saturating_add(1);
         }
         if self.map.try_reserve(1).is_err() {
             return Err(Stall::new(OUT_OF_MEMORY, at, self.map.len()));
@@ -331,44 +342,39 @@ impl<'a> CArchive<'a> {
         }
     }
 
+    /// The stall for a read that runs past the end of the stream.
+    fn eof(&self) -> Stall {
+        Stall::new("<eof>", self.pos, self.map.len())
+    }
+
     pub fn u1(&mut self) -> Result<u8, Stall> {
-        self.need(1)?;
-        let v = self.d[self.pos];
-        self.pos += 1;
+        let [v] = self.array::<1>()?;
         Ok(v)
     }
 
     pub fn u2(&mut self) -> Result<u16, Stall> {
-        self.need(2)?;
-        let v = u16::from_le_bytes([self.d[self.pos], self.d[self.pos + 1]]);
-        self.pos += 2;
-        Ok(v)
+        Ok(u16::from_le_bytes(self.array::<2>()?))
     }
 
     pub fn u4(&mut self) -> Result<u32, Stall> {
-        self.need(4)?;
-        let v = u32::from_le_bytes([
-            self.d[self.pos],
-            self.d[self.pos + 1],
-            self.d[self.pos + 2],
-            self.d[self.pos + 3],
-        ]);
-        self.pos += 4;
-        Ok(v)
+        Ok(u32::from_le_bytes(self.array::<4>()?))
     }
 
     pub fn f8(&mut self) -> Result<f64, Stall> {
-        self.need(8)?;
-        let mut b = [0u8; 8];
-        b.copy_from_slice(&self.d[self.pos..self.pos + 8]);
-        self.pos += 8;
-        Ok(f64::from_le_bytes(b))
+        Ok(f64::from_le_bytes(self.array::<8>()?))
+    }
+
+    /// The next `N` bytes as an array, read as [`take`](Self::take) reads them.
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Stall> {
+        let b = self.take(N)?;
+        b.try_into().map_err(|_| self.eof())
     }
 
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], Stall> {
         self.need(n)?;
-        let v = &self.d[self.pos..self.pos + n];
-        self.pos += n;
+        let end = self.pos.checked_add(n).ok_or_else(|| self.eof())?;
+        let v = self.d.get(self.pos..end).ok_or_else(|| self.eof())?;
+        self.pos = end;
         Ok(v)
     }
 
@@ -378,17 +384,18 @@ impl<'a> CArchive<'a> {
         let (n, chars_at) = mfc_strlen(self.d, self.pos)
             .ok_or_else(|| Stall::new("<bad str record>", self.pos, self.map.len()))?;
         let end = chars_at.saturating_add(n.saturating_mul(2));
+        let truncated = || Stall::new("<truncated str record>", self.pos, self.map.len());
         if end > self.d.len() {
-            return Err(Stall::new(
-                "<truncated str record>",
-                self.pos,
-                self.map.len(),
-            ));
+            return Err(truncated());
         }
-        self.charge(end - self.pos)?;
+        let used = end
+            .checked_sub(self.pos)
+            .ok_or_else(|| Stall::new("<bad str record>", self.pos, self.map.len()))?;
+        self.charge(used)?;
         // The units, two bytes each, and the text, three at most.
         self.reserve(n.saturating_mul(5))?;
-        let s = decode_utf16le(&self.d[chars_at..end]);
+        let units = self.d.get(chars_at..end).ok_or_else(truncated)?;
+        let s = decode_utf16le(units);
         self.pos = end;
         Ok(s)
     }
@@ -421,9 +428,9 @@ impl<'a> CArchive<'a> {
     /// Skipped, with Stalled as the `Err` arm. Recursion-depth-guarded so a
     /// desynced walk stalls instead of overflowing the stack.
     pub fn read_object_outcome(&mut self) -> Result<ReadOutcome, Stall> {
-        self.depth += 1;
+        self.depth = self.depth.saturating_add(1);
         if self.depth > 400 {
-            self.depth -= 1;
+            self.depth = self.depth.saturating_sub(1);
             return Err(Stall::new(
                 "<recursion limit>",
                 self.pos,
@@ -431,7 +438,7 @@ impl<'a> CArchive<'a> {
             ));
         }
         let r = self.charge(1).and_then(|()| self.read_object_inner());
-        self.depth -= 1;
+        self.depth = self.depth.saturating_sub(1);
         r
     }
 
@@ -445,7 +452,13 @@ impl<'a> CArchive<'a> {
         let Some(read) = reader_of(self, &name) else {
             return self.skip_object(name, start, index);
         };
-        self.map[index] = Slot::Object(read(self)?);
+        let entity = read(self)?;
+        let (pos, len) = (self.pos, self.map.len());
+        let slot = self
+            .map
+            .get_mut(index)
+            .ok_or_else(|| Stall::new("<bad slot>", pos, len))?;
+        *slot = Slot::Object(entity);
         self.reserve_boxed(index)?;
         Ok(ReadOutcome::Decoded(Child::Obj(index)))
     }
@@ -453,10 +466,16 @@ impl<'a> CArchive<'a> {
     /// Take the memory of what the object at `index` holds behind a box.
     #[inline(never)]
     fn reserve_boxed(&self, index: usize) -> Result<(), Stall> {
-        match &self.map[index] {
-            Slot::Object(e) => self.reserve(e.boxed()),
-            _ => Ok(()),
+        match self.map.get(index) {
+            Some(Slot::Object(e)) => self.reserve(e.boxed()),
+            Some(_) => Ok(()),
+            None => Err(self.bad_slot()),
         }
+    }
+
+    /// The stall for a map index the walk has not filled.
+    fn bad_slot(&self) -> Stall {
+        Stall::new("<bad slot>", self.pos, self.map.len())
     }
 
     /// Read a tag and, where it starts an object, give the object its slot.
@@ -495,10 +514,8 @@ impl<'a> CArchive<'a> {
             if idx == 0 {
                 return Ok(Opened::Pointer(Child::Null));
             }
-            if idx < self.map.len() {
-                if let Slot::Object(_) = self.map[idx] {
-                    return Ok(Opened::Pointer(Child::Obj(idx)));
-                }
+            if let Some(Slot::Object(_)) = self.map.get(idx) {
+                return Ok(Opened::Pointer(Child::Obj(idx)));
             }
             return Ok(Opened::Pointer(Child::Ref(idx)));
         }
@@ -507,16 +524,18 @@ impl<'a> CArchive<'a> {
             // define a new class, then its object
             let schema = self.u2()?;
             let namelen = self.u2()? as usize;
-            self.need(namelen)?;
-            let raw = &self.d[self.pos..self.pos + namelen];
+            let raw = self.take(namelen)?;
             if namelen > 64 || !raw.iter().all(|b| b.is_ascii()) {
                 self.pos = start; // rewind: we've desynced
                 return Err(Stall::new("<bad class name>", start, self.map.len()));
             }
-            self.pos += namelen;
             // The slot, the list of classes, the schemas and what is given
             // back each hold the name.
-            self.reserve(4 * namelen + size_of::<(String, u16)>())?;
+            self.reserve(
+                4usize
+                    .saturating_mul(namelen)
+                    .saturating_add(size_of::<(String, u16)>()),
+            )?;
             self.grow::<(String, u32)>(1)?;
             // Phase 0.2: record the stream's own schema declaration for
             // dispatch-time range checks in entity::reader_of.
@@ -545,8 +564,19 @@ impl<'a> CArchive<'a> {
                     Some(n) => n,
                     None => match (self.map.get(idx), expect) {
                         (Some(Slot::Pad), Some(e)) => {
-                            self.reserve(2 * e.len() + size_of::<(usize, String)>())?;
-                            self.map[idx] = Slot::Class(e.to_string());
+                            self.reserve(
+                                2usize.saturating_mul(e.len()).saturating_add(size_of::<(
+                                    usize,
+                                    String,
+                                )>(
+                                )),
+                            )?;
+                            let (pos, len) = (self.pos, self.map.len());
+                            let slot = self
+                                .map
+                                .get_mut(idx)
+                                .ok_or_else(|| Stall::new("<bad slot>", pos, len))?;
+                            *slot = Slot::Class(e.to_string());
                             self.bound.push((idx, e.to_string()));
                             e.to_string()
                         }
@@ -580,7 +610,10 @@ impl<'a> CArchive<'a> {
                     // second curve arrives as a depth-1 LIST ELEMENT ref).
                     let unique = |mut v: Vec<&String>| {
                         v.dedup();
-                        (v.len() == 1).then(|| v[0].clone())
+                        match v.as_slice() {
+                            [one] => Some((*one).clone()),
+                            _ => None,
+                        }
                     };
                     let same_depth: Vec<&String> = self
                         .classes
@@ -599,8 +632,8 @@ impl<'a> CArchive<'a> {
                 if resolved.is_none() {
                     // Every class declared so far is looked at, twice at
                     // most, and listed.
-                    self.charge(2 * self.classes.len())?;
-                    self.grow::<&String>(2 * self.classes.len())?;
+                    self.charge(self.classes.len().saturating_mul(2))?;
+                    self.grow::<&String>(self.classes.len().saturating_mul(2))?;
                     resolved = depth_match();
                 }
                 match resolved {
@@ -615,7 +648,7 @@ impl<'a> CArchive<'a> {
         // register the object BEFORE its body (cycle-safe: back-refs to it during
         // the body read resolve to this slot, matching MFC / the Python reference)
         let index = self.map.len();
-        self.reserve(2 * name.len())?; // `name` and the placeholder's
+        self.reserve(name.len().saturating_mul(2))?; // `name` and the placeholder's
         self.push_slot(Slot::Object(Entity::Other(name.clone())), start)?;
         Ok(Opened::Object { name, start, index })
     }
@@ -644,9 +677,9 @@ impl<'a> CArchive<'a> {
                 SkipRule::Dynamic(f) => f(self.d, body_start),
             };
             if let Some(n) = n {
-                if body_start + n <= self.d.len() {
-                    self.reserve(name.len() + size_of::<SkipRecord>())?;
-                    self.pos = body_start + n;
+                if let Some(end) = body_start.checked_add(n).filter(|&e| e <= self.d.len()) {
+                    self.reserve(name.len().saturating_add(size_of::<SkipRecord>()))?;
+                    self.pos = end;
                     self.skipped.push(SkipRecord {
                         class: name.clone(),
                         at: body_start,
@@ -693,25 +726,20 @@ pub fn decode_utf16le(bytes: &[u8]) -> String {
 /// Returns `(char_count, offset_of_first_char)`, or `None` if `off` does not
 /// hold a well-formed record.
 pub fn mfc_strlen(d: &[u8], off: usize) -> Option<(usize, usize)> {
-    if off + 4 > d.len() || &d[off..off + 3] != b"\xff\xfe\xff" {
+    let rest = d.get(off..)?;
+    if rest.get(..3)? != b"\xff\xfe\xff" {
         return None;
     }
-    let b = d[off + 3];
+    let b = *rest.get(3)?;
     if b < 0xFF {
-        return Some((b as usize, off + 4));
+        return Some((usize::from(b), off.checked_add(4)?));
     }
-    if off + 6 > d.len() {
-        return None;
-    }
-    let w = u16::from_le_bytes([d[off + 4], d[off + 5]]);
+    let w = u16::from_le_bytes(rest.get(4..6)?.try_into().ok()?);
     if w < 0xFFFF {
-        return Some((w as usize, off + 6));
+        return Some((usize::from(w), off.checked_add(6)?));
     }
-    if off + 10 > d.len() {
-        return None;
-    }
-    let dw = u32::from_le_bytes([d[off + 6], d[off + 7], d[off + 8], d[off + 9]]);
-    Some((dw as usize, off + 10))
+    let dw = u32::from_le_bytes(rest.get(6..10)?.try_into().ok()?);
+    Some((usize::try_from(dw).ok()?, off.checked_add(10)?))
 }
 
 #[cfg(test)]
