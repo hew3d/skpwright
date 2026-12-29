@@ -585,6 +585,14 @@ unchanged, and dropped when any entity of the kind is added, removed or
 edited there. It is counted while the list still holds an entity; when
 the last one is removed, the value goes with it.
 
+A value kept for one entity of a list follows that entity through
+`move_instance` and `move_image`. While the entity is in another
+container the value is not written, and the write counts it in
+`CarriedValueReplaced`. Moved back, it is written again only when the
+list is as read, the entity's place included. A move appends to the end
+of a list, so only an entity that was last in its list returns to its
+place.
+
 Three constants of a stream file have an owner of their own. An image's
 subtype belongs to what holds the image, and for a material to the image
 alone: another edit of the material keeps it. The tail count of releases

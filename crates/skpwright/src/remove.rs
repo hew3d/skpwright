@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::constants::EntityKind;
 use crate::edit::gone;
 use crate::edit_scene::NOT_SAVED;
 use crate::features::PageExtras;
@@ -61,6 +62,10 @@ impl Cut {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.len()
     }
 
     pub(crate) fn has(&self, position: usize) -> bool {
@@ -127,6 +132,23 @@ pub(crate) struct RunCut {
     polylines: Cut,
 }
 
+impl RunCut {
+    /// Of the entities of `kind`; `None` for a kind no run lists.
+    pub(crate) fn of(&self, kind: EntityKind) -> Option<&Cut> {
+        Some(match kind {
+            EntityKind::Edge => &self.edges,
+            EntityKind::Face => &self.faces,
+            EntityKind::Curve => &self.curves,
+            EntityKind::Instance => &self.placed,
+            EntityKind::Image => &self.images,
+            EntityKind::SectionPlane => &self.sections,
+            EntityKind::GuidePoint => &self.guide_points,
+            EntityKind::Polyline => &self.polylines,
+            _ => return None,
+        })
+    }
+}
+
 /// What is taken out of a model, as positions before any of it is.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Removal {
@@ -145,12 +167,12 @@ pub(crate) struct Removal {
     classifications: Cut,
     hatch_patterns: Cut,
     environments: Cut,
-    snaps: Cut,
-    procedures: Cut,
-    guides: Cut,
+    pub(crate) snaps: Cut,
+    pub(crate) procedures: Cut,
+    pub(crate) guides: Cut,
     pub(crate) texts: Cut,
     pub(crate) dimensions: Cut,
-    radial_dimensions: Cut,
+    pub(crate) radial_dimensions: Cut,
 }
 
 impl Removal {
@@ -951,6 +973,7 @@ impl Model {
         }
         let ids = self.taken_ids(&taken);
         self.forget_ids(&taken, &ids);
+        let places = self.raw.carried.places_after(&self.raw, &taken);
 
         let removed: HashSet<u32> = if taken.definitions.is_empty() {
             HashSet::new()
@@ -1011,7 +1034,7 @@ impl Model {
         if !taken.definitions.is_empty() {
             self.cut_runs(&taken.gone_runs);
         }
-        self.edit_carried(|carried, m| carried.cut(&taken, m, &styles, active, text));
+        self.edit_carried(|carried, m| carried.cut(&taken, m, &styles, active, text, &places));
         self.forget_pids();
     }
 
@@ -1475,6 +1498,7 @@ impl Model {
             }
             m.raw.carried.move_nested(|owner| Some(to(owner)));
             m.raw.carried.move_listed(|owner| Some(to(owner)));
+            m.edit_carried(|carried, model| carried.move_constants(model, from, now));
             Ok(())
         })?;
         self.changed = true;

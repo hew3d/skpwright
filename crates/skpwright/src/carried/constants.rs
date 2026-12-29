@@ -22,7 +22,7 @@ use crate::constants::{
 };
 use crate::model::RawModel;
 use crate::remove::Removal;
-use crate::{Definition, Diagnostic, MatchPhoto, Material, Scene, Style};
+use crate::{Definition, Diagnostic, GeometryRun, MatchPhoto, Material, Owner, Scene, Style};
 
 /// A row of one of the three tables, by its place there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -62,8 +62,10 @@ pub(crate) enum ConstOwner {
     Style(usize),
     Camera(Site),
     /// Every entity of the kind in the container of the definition at that
-    /// index, or in the model's own. Its print is of the whole list, so an
-    /// entity moved to another container changes both lists.
+    /// index, or in the model's own. Its print is of the container and the
+    /// whole list: the value of an entity moved to another container goes
+    /// with it and is counted there, and is written again once the entity is
+    /// back in the list as read.
     Entities {
         container: Option<usize>,
         kind: EntityKind,
@@ -83,6 +85,11 @@ pub(crate) struct ConstKey {
 /// watermarks are before.
 pub(crate) const STROKES: u32 = 0x1_0000;
 
+/// Where the places begin of the values of entities taken out of a list that
+/// goes on: past every place of an entity, so that none is written, and each
+/// is counted while the list holds another.
+const TAKEN: u32 = 0x8000_0000;
+
 impl ConstKey {
     /// Whether the value is of a watermark of a style's list, or of the
     /// current view's when the file owns it.
@@ -97,6 +104,27 @@ impl ConstKey {
                 }
                 _ => false,
             },
+        }
+    }
+
+    /// Whether the owner is a list of entities.
+    fn is_of_entities(&self) -> bool {
+        matches!(self.owner, ConstOwner::Entities { .. })
+    }
+
+    /// How many places each entity of the owner's list has: a dimension has
+    /// one for each anchor.
+    fn places_each(&self) -> u32 {
+        let dimension = matches!(
+            self.owner,
+            ConstOwner::Entities {
+                kind: EntityKind::Dimension,
+                ..
+            }
+        );
+        match self.stream_field() {
+            Some(StreamField::AnchorFour) if dimension => 2,
+            _ => 1,
         }
     }
 
@@ -122,6 +150,10 @@ pub(super) type Constants = BTreeMap<ConstKey, Kept<Vec<u8>>>;
 /// read: a watermark that several styles, or a style and the current view,
 /// list is kept under the first and outlives it.
 pub(super) type Holders = BTreeMap<ConstKey, Vec<(ConstKey, Print)>>;
+
+/// The place of the value of an entity after a removal, `None` where the
+/// entity is taken.
+pub(crate) type PlacesAfter = BTreeMap<ConstKey, Option<u32>>;
 
 /// The keys of the values a write has written.
 pub(crate) type Placed = BTreeSet<ConstKey>;
@@ -350,7 +382,10 @@ impl<'a> Prints<'a> {
         let (model, lists) = (self.model, &mut self.lists);
         *(self.entities.entry(owner)).or_insert_with(|| {
             let lists = lists.get_or_insert_with(|| Lists::of(model));
-            lists.print(model, container, kind)
+            let (print, len) = lists.print(model, container, kind)?;
+            // Lists alike in two containers are not one list.
+            let map = lists.map_of(model, container)?;
+            Some((Print::of(&(map, print.0)), len))
         })
     }
 
@@ -371,16 +406,7 @@ impl<'a> Prints<'a> {
         }
         if let ConstOwner::Entities { .. } = key.owner {
             let (print, len) = self.entities(key.owner)?;
-            let two = matches!(key.table, TableId::Stream(i) if STREAM[i].field == StreamField::AnchorFour)
-                && matches!(
-                    key.owner,
-                    ConstOwner::Entities {
-                        kind: EntityKind::Dimension,
-                        ..
-                    }
-                );
-            // A dimension has two anchors.
-            let len = if two { 2 * len } else { len };
+            let len = key.places_each() as usize * len;
             return ((key.ordinal as usize) < len).then_some(print);
         }
         let model = self.model;
@@ -989,7 +1015,9 @@ impl Carried {
     /// Move the constants with their owners after `taken` was taken out of
     /// the model. One of a watermark goes to the next that lists it, beside
     /// the print of that one as read; those of what is gone are dropped.
-    pub(super) fn cut_constants(&mut self, taken: &Removal) {
+    /// The places in a list of entities are those `places` says; one of an
+    /// entity taken goes past them ([`TAKEN`]).
+    pub(super) fn cut_constants(&mut self, taken: &Removal, places: &PlacesAfter) {
         use ConstOwner as O;
         if self.constants.is_empty() {
             return;
@@ -1024,7 +1052,19 @@ impl Carried {
             Some(key)
         };
         let mut holders = std::mem::take(&mut self.constant_holders);
+        let mut gone = Vec::new();
         for (key, mut kept) in std::mem::take(&mut self.constants) {
+            if let Some(&place) = places.get(&key) {
+                let Some(mut now) = moved(key) else { continue };
+                match place {
+                    Some(place) => {
+                        now.ordinal = place;
+                        self.constants.insert(now, kept);
+                    }
+                    None => gone.push((now, kept)),
+                }
+                continue;
+            }
             let others = holders.remove(&key).into_iter().flatten();
             let mut others = others.filter_map(|(other, print)| Some((moved(other)?, print)));
             let now = moved(key).or_else(|| {
@@ -1039,26 +1079,137 @@ impl Carried {
             }
             self.constants.insert(now, kept);
         }
+        for (key, kept) in gone {
+            self.park(key, kept);
+        }
+    }
+
+    /// Put the value of an entity that is no longer in the list of `key` past
+    /// the places of that list ([`TAKEN`]).
+    fn park(&mut self, mut key: ConstKey, kept: Kept<Vec<u8>>) {
+        let [first, last] = [TAKEN, u32::MAX].map(|ordinal| ConstKey { ordinal, ..key });
+        let held = self.constants.range(first..=last).next_back();
+        key.ordinal = held.map_or(TAKEN, |(k, _)| k.ordinal.saturating_add(1));
+        self.constants.insert(key, kept);
+    }
+
+    /// Where the values of entities are after `taken` is taken out of
+    /// `model`, which still holds it.
+    pub(crate) fn places_after(&self, model: &RawModel, taken: &Removal) -> PlacesAfter {
+        let mut out = PlacesAfter::new();
+        let mut lists = None;
+        for key in self.constants.keys().filter(|k| k.ordinal < TAKEN) {
+            let ConstOwner::Entities { container, kind } = key.owner else {
+                continue;
+            };
+            let lists = lists.get_or_insert_with(|| Lists::of(model));
+            let each = key.places_each();
+            let (at, nth) = (key.ordinal / each, key.ordinal % each);
+            let place = lists.place_after(model, taken, (container, kind), at as usize);
+            out.insert(*key, place.map(|p| p as u32 * each + nth));
+        }
+        out
+    }
+
+    /// Move the values of a placement or an image with it from `from` to
+    /// `now`, in another run of `model`, which has it there. Those after it
+    /// in the list it left close up; those of the results of a procedure
+    /// that count on after its new place make room. Each keeps its print, which
+    /// no list of another container has.
+    pub(crate) fn move_constants(&mut self, model: &RawModel, from: Owner, now: Owner) {
+        self.shift_constants(model, Some(from), now);
+    }
+
+    /// Make room for the placement added at the end of the run at `run`:
+    /// before the results of a procedure, where its definition has one.
+    pub(crate) fn placement_added(&mut self, model: &RawModel, run: usize) {
+        let GeometryRun {
+            def_index, placed, ..
+        } = &model.geometry[run];
+        let made = |map: usize| {
+            let mut procedures = model.features.procedures.iter();
+            procedures.any(|p| {
+                let of = model.definitions.get(p.definition);
+                of.is_some_and(|d| d.map_index == Some(map))
+            })
+        };
+        if !def_index.is_some_and(made) {
+            return;
+        }
+        let placed = placed.len();
+        self.shift_constants(model, None, Owner::Instance(run, placed - 1));
+    }
+
+    fn shift_constants(&mut self, model: &RawModel, from: Option<Owner>, now: Owner) {
+        let kind = match now {
+            Owner::Instance(..) => EntityKind::Instance,
+            Owner::Image(..) => EntityKind::Image,
+            _ => return,
+        };
+        let listed = |k: &ConstKey| {
+            matches!(k.owner, ConstOwner::Entities { kind: of, .. } if of == kind)
+                && k.ordinal < TAKEN
+        };
+        if !self.constants.keys().any(listed) {
+            return;
+        }
+        let lists = Lists::of(model);
+        let place = |owner| match owner {
+            Owner::Instance(run, at) | Owner::Image(run, at) => {
+                let container = lists.container_of(model, run)?;
+                Some((ConstOwner::Entities { container, kind }, at as u32))
+            }
+            _ => None,
+        };
+        let (from, now) = (from.and_then(place), place(now));
+        let mut gone = Vec::new();
+        for (mut key, kept) in std::mem::take(&mut self.constants) {
+            if listed(&key) {
+                if from == Some((key.owner, key.ordinal)) {
+                    // A run that is no container's has no list to go to.
+                    let Some(now) = now else {
+                        gone.push((key, kept));
+                        continue;
+                    };
+                    (key.owner, key.ordinal) = now;
+                } else if from.is_some_and(|f| f.0 == key.owner && f.1 < key.ordinal) {
+                    key.ordinal -= 1;
+                } else if now.is_some_and(|n| n.0 == key.owner && n.1 <= key.ordinal) {
+                    key.ordinal += 1;
+                }
+            }
+            self.constants.insert(key, kept);
+        }
+        for (key, kept) in gone {
+            self.park(key, kept);
+        }
     }
 
     /// Keep the constants of the entities of `was` for `now`, which is `was`
     /// without some faces: `face` tells where that at a run and place went,
     /// `None` for one taken, whose constants go. One whose list was not as
-    /// read stays as it is.
+    /// read stays as it is. The places of faces are taken from what `was`
+    /// carries, since their removal has moved those here.
     pub(super) fn constants_outlast(
         &mut self,
         was: &RawModel,
         now: &RawModel,
         face: impl Fn(usize, usize) -> Option<usize>,
     ) {
-        let of_entities = |k: &ConstKey| matches!(k.owner, ConstOwner::Entities { .. });
-        if !self.constants.keys().any(of_entities) {
+        if !self.constants.keys().any(ConstKey::is_of_entities) {
             return;
         }
+        let of_faces = |key: &ConstKey| {
+            let kind = EntityKind::Face;
+            matches!(key.owner, ConstOwner::Entities { kind: of, .. } if of == kind)
+        };
         let lists = Lists::of(was);
         let (mut before, mut after) = (Prints::new(was), Prints::new(now));
-        for (mut key, mut kept) in std::mem::take(&mut self.constants) {
-            if of_entities(&key) && before.of(&key) == Some(kept.print) {
+        let others = std::mem::take(&mut self.constants).into_iter();
+        let faces = was.carried.constants.iter().filter(|x| of_faces(x.0));
+        let faces = faces.map(|(key, kept)| (*key, kept.clone()));
+        for (mut key, mut kept) in others.filter(|x| !of_faces(&x.0)).chain(faces) {
+            if key.is_of_entities() && before.of(&key) == Some(kept.print) {
                 if let ConstOwner::Entities {
                     container,
                     kind: EntityKind::Face,

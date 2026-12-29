@@ -2789,7 +2789,8 @@ impl Carried {
     /// of what is gone are dropped, the others move with their owners.
     /// `styles` are the names of the styles that are gone, `active` says
     /// that the active one is among them, and `text` that the text of the
-    /// current settings matched before.
+    /// current settings matched before. `places` is
+    /// [`places_after`](Self::places_after) the model before.
     pub(crate) fn cut(
         &mut self,
         taken: &Removal,
@@ -2797,6 +2798,7 @@ impl Carried {
         styles: &[String],
         active: bool,
         text: bool,
+        places: &constants::PlacesAfter,
     ) {
         // Most removals take out entities of a container alone.
         if !taken.scenes.is_empty() || !taken.definitions.is_empty() {
@@ -2891,7 +2893,7 @@ impl Carried {
             .cut(|i| taken.definitions.moved(i), |i| taken.styles.moved(i));
         self.move_nested(|owner| taken.owner(owner));
         self.entity_order.cut(taken);
-        self.cut_constants(taken);
+        self.cut_constants(taken, places);
     }
 
     /// Give the nested blocks the owners `to` says; `None` drops one.
@@ -4261,5 +4263,7 @@ impl Carried {
     }
 }
 
+#[cfg(test)]
+mod moves_tests;
 #[cfg(test)]
 mod tests;

@@ -1,7 +1,7 @@
 //! The constants of [`crate::constants`] that belong to the entities of a
 //! container. A value is keyed by the entity's place among those of its kind
 //! there, in the order of the model's lists, and held while that whole list
-//! is as read.
+//! is as read, in the container it was read in.
 //!
 //! The readers gather what differs in an [`Odds`] while they build a
 //! container and hand it over once the container is taken
@@ -16,6 +16,7 @@ use super::{Carried, Print};
 use crate::archive_read::{Node, Rec};
 use crate::constants::{EntityKind, Handling, OwnerKind, Written, ARCHIVE};
 use crate::model::RawModel;
+use crate::remove::{Cut, Removal};
 use crate::settings::Anchor;
 use crate::{Curve, FaceTexture, GeometryRun, MeshEdge, MeshFace, Owner, PlacedInstance};
 
@@ -187,6 +188,13 @@ fn grouped(containers: impl Iterator<Item = Option<usize>>) -> Grouped {
     out
 }
 
+/// Where the entry at `at` of a list is once those `gone` says are taken;
+/// `None` for one of them.
+fn left(mut gone: impl Iterator<Item = bool>, at: usize) -> Option<usize> {
+    let before = gone.by_ref().take(at).filter(|&g| g).count();
+    (gone.next() != Some(true)).then_some(at - before)
+}
+
 /// The entities of `list` in `container`, `places` being its groups.
 fn within<'a, T>(
     list: &'a [T],
@@ -229,7 +237,11 @@ impl Lists {
 
     /// The map index of `container`, the index of a definition or `None` for
     /// the model's own, which has none.
-    fn map_of(&self, model: &RawModel, container: Option<usize>) -> Option<Option<usize>> {
+    pub(super) fn map_of(
+        &self,
+        model: &RawModel,
+        container: Option<usize>,
+    ) -> Option<Option<usize>> {
         let Some(d) = container else {
             return Some(None);
         };
@@ -258,6 +270,52 @@ impl Lists {
             Some(map) => Some(*self.definition_of_map.get(&map)?),
         };
         (self.run_of(model, container) == Some(run)).then_some(container)
+    }
+
+    /// Where the entity at `at` of those of `kind` in `container` is among
+    /// them after `taken` is taken out of `model`, `None` for one taken.
+    pub(super) fn place_after(
+        &self,
+        model: &RawModel,
+        taken: &Removal,
+        (container, kind): (Option<usize>, EntityKind),
+        at: usize,
+    ) -> Option<usize> {
+        let Some(map) = self.map_of(model, container) else {
+            return Some(at);
+        };
+        let grouped = |places: &Grouped, of: Option<usize>, cut: &Cut| {
+            let places = places.get(&of).map_or(&[][..], Vec::as_slice);
+            left(places.iter().map(|&i| cut.has(i)), at)
+        };
+        match kind {
+            EntityKind::Guide => grouped(&self.guides, map, &taken.guides),
+            EntityKind::Text => grouped(&self.texts, map, &taken.texts),
+            EntityKind::Dimension => grouped(&self.dimensions, map, &taken.dimensions),
+            EntityKind::RadialDimension => {
+                grouped(&self.radial_dimensions, map, &taken.radial_dimensions)
+            }
+            EntityKind::Snap => grouped(&self.snaps, container, &taken.snaps),
+            _ => {
+                let run = self.run_of_map_index(model, map);
+                let cut = run.and_then(|r| taken.runs.get(&r)?.of(kind));
+                let moved = |at| cut.map_or(Some(at), |c| c.moved(at));
+                // The results of a procedure count on after the placements.
+                let placed = run.and_then(|r| model.geometry.get(r));
+                let placed = placed.map_or(0, |r| r.placed.len());
+                if kind != EntityKind::Instance || at < placed {
+                    return moved(at);
+                }
+                let of = container.and_then(|d| self.procedures.get(&d).copied());
+                let results = of
+                    .and_then(|i| model.features.procedures.get(i))
+                    .map_or(&[][..], |p| &p.results);
+                let all = of.is_some_and(|i| taken.procedures.has(i));
+                let gone = |d: usize| all || taken.definitions.has(d);
+                let place = left(results.iter().map(|r| gone(r.definition)), at - placed)?;
+                Some(cut.map_or(placed, |c| placed - c.len()) + place)
+            }
+        }
     }
 
     /// The fingerprint of the section planes of `container`: their number,
@@ -886,6 +944,81 @@ mod tests {
         let mut placed = m.instance_mut(ids[1]).unwrap();
         placed.set_name("renamed").unwrap();
         assert_eq!(written(&m).1, 1);
+    }
+
+    /// The places and values of the constants held.
+    fn places(m: &Model) -> Vec<(u32, Vec<u8>)> {
+        let all = held(m).into_iter();
+        all.map(|(k, v)| (k.ordinal, v)).collect()
+    }
+
+    /// What a write holds of the constants, and the count of the note.
+    fn outcome(m: &Model) -> (Vec<(u32, Vec<u8>)>, usize) {
+        assert_eq!(m.as_raw().check_coherent(), Ok(()));
+        let (again, lost) = written(m);
+        (places(&again), lost)
+    }
+
+    fn holder(m: &mut Model) -> Entities {
+        let to = m.add_definition("to", crate::DefinitionKind::Component);
+        Entities::Definition(to.unwrap())
+    }
+
+    /// The image of `corpus/2026/image.skp` and `more` beside it, the one at
+    /// `k` holding a value.
+    fn images(more: usize, k: usize) -> Model {
+        let mut m = Model::parse(&corpus("2026/image.skp")).unwrap();
+        let first = m.images(Entities::Root).next().unwrap();
+        let bytes = m.image(first).unwrap().image().to_vec();
+        for i in 1..=more {
+            let size = [10.0 * i as f64, 20.0];
+            let at = crate::Transform::IDENTITY;
+            m.add_image(Entities::Root, bytes.clone(), size, at)
+                .unwrap();
+        }
+        let bytes = patch_constant(&written_bytes(&m), "flag bits on image", k, &[0x80]);
+        let m = Model::parse(&bytes.unwrap()).unwrap();
+        assert_eq!(m.images(Entities::Root).count(), more + 1);
+        assert_eq!(outcome(&m), (vec![(k as u32, vec![0x80])], 0));
+        m
+    }
+
+    /// The only placement of a list is moved, not removed: its value crosses
+    /// no container, so the note counts it.
+    #[test]
+    fn a_moved_sole_instance_counts_its_value() {
+        let file = "2026/box-component.skp";
+        let mut m = patched(file, "flag bits on instance", 0, &[0x80]);
+        let ids: Vec<_> = m.instances(Entities::Root).collect();
+        assert_eq!((ids.len(), outcome(&m)), (1, (vec![(0, vec![0x80])], 0)));
+        let to = holder(&mut m);
+        m.move_instance(ids[0], to).unwrap();
+        assert_eq!(outcome(&m), (vec![], 1));
+    }
+
+    #[test]
+    fn a_moved_sole_image_counts_its_value() {
+        let mut m = images(0, 0);
+        let id = m.images(Entities::Root).next().unwrap();
+        let to = holder(&mut m);
+        m.move_image(id, to).unwrap();
+        assert_eq!(outcome(&m), (vec![], 1));
+    }
+
+    /// B is in the model throughout: its value is written or counted.
+    #[test]
+    fn a_removal_then_a_move_loses_no_value_unsaid() {
+        let mut m = images(2, 1);
+        let ids: Vec<_> = m.images(Entities::Root).collect();
+        m.remove_image(ids[0]).unwrap();
+        let to = holder(&mut m);
+        m.move_image(ids[2], to).unwrap();
+        m.remove_image(ids[2]).unwrap();
+        let got = outcome(&m);
+        assert!(
+            got == (vec![(0, vec![0x80])], 0) || got == (vec![], 1),
+            "{got:?}"
+        );
     }
 
     /// The writer leaves out a text whose anchor it cannot write whole: the
