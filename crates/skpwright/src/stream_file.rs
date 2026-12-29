@@ -2518,12 +2518,24 @@ impl File17 {
     /// [`write`](Self::write), with the slot each object (by id) was
     /// written at.
     pub fn write_slots(&self) -> R<(Vec<u8>, std::collections::HashMap<u32, u32>)> {
-        let mut f = self.clone();
-        let mut ar = Ar::writer(self.release);
-        ar.set_eight_bit(self.eight_bit);
+        self.clone().into_slots()
+    }
+
+    /// [`write`](Self::write) of a file that is not needed after. One read
+    /// from a file is written this way: its objects can nest as deep as the
+    /// reader goes, and a copy recurses over them with large frames.
+    pub fn into_bytes(self) -> R<Vec<u8>> {
+        self.into_slots().map(|(bytes, _)| bytes)
+    }
+
+    fn into_slots(self) -> R<(Vec<u8>, std::collections::HashMap<u32, u32>)> {
+        let schemas = self.schemas()?;
+        let mut f = self;
+        let mut ar = Ar::writer(f.release);
+        ar.set_eight_bit(f.eight_bit);
         // The inventory itself is declared with schema 0.
         ar.set_schema("CVersionMap", 0);
-        for (class, schema) in self.schemas()?.iter().chain(&self.declared) {
+        for (class, schema) in schemas.iter().chain(&f.declared) {
             ar.set_schema(class, *schema);
         }
         ar.str(&mut f.doc_type)?;
@@ -2534,7 +2546,7 @@ impl File17 {
         archive(&mut ar, &mut f)?;
         let slots = ar.slots_of_objects();
         let mut bytes = ar.into_bytes();
-        bytes.extend_from_slice(&self.slack);
+        bytes.extend_from_slice(&f.slack);
         Ok((bytes, slots))
     }
 }
@@ -4254,6 +4266,54 @@ mod tests {
             }
         }
         assert!(n >= 100, "{n} files");
+    }
+
+    /// Objects nested nearly to the reader's cap are read, checked and
+    /// written anew on a small stack: here scenes, each hidden in the one
+    /// before.
+    #[test]
+    fn nested_scenes_need_little_stack() {
+        const LEVELS: u32 = 250;
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/2017");
+        let file = std::fs::read(corpus.join("two-scenes.skp")).unwrap();
+        let on = |stack: usize, f: Box<dyn FnOnce() -> Vec<u8> + Send>| {
+            let thread = std::thread::Builder::new().stack_size(stack).spawn(f);
+            thread.unwrap().join().unwrap()
+        };
+        let nested = on(
+            256 << 20,
+            Box::new(move || {
+                let mut f = File17::read(&file).unwrap();
+                let mut inner = Ptr::Null;
+                for k in 0..LEVELS {
+                    let hidden_entities = match inner {
+                        Ptr::Null => Vec::new(),
+                        p => vec![p],
+                    };
+                    let scene = Scene17 {
+                        flags: 16,
+                        hidden_entities,
+                        thumb_flags: [1, 0],
+                        ..Scene17::default()
+                    };
+                    inner = Ptr::new(1_000_000 + k, Body::Scene(Box::new(scene)));
+                }
+                f.scenes.push(inner);
+                f.into_bytes().unwrap()
+            }),
+        );
+        on(
+            512 << 10,
+            Box::new(move || {
+                crate::verify(&nested).unwrap();
+                assert!(crate::repack(&nested).unwrap() == nested);
+                crate::RawModel::parse(&nested).unwrap();
+                assert!(!crate::census::leaves(&nested).unwrap().is_empty());
+                // Dropped half read.
+                File17::read(&nested[..nested.len() - 1]).unwrap_err();
+                Vec::new()
+            }),
+        );
     }
 
     /// Every object of a file, in place.

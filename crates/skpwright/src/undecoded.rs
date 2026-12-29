@@ -542,13 +542,15 @@ fn scan_fields(model: &RawModel, add: &mut dyn FnMut(&str, String)) {
     }
 }
 
-/// The flags of `dictionaries` and of those they hold.
+/// The flags of `dictionaries` and of those they hold, each before those
+/// below it.
 fn scan_dictionaries(dictionaries: &[Dictionary], add: &mut dyn FnMut(&str, String)) {
-    for d in dictionaries {
+    let mut open: Vec<&Dictionary> = dictionaries.iter().rev().collect();
+    while let Some(d) = open.pop() {
         if d.flag != 0 {
             add("field Dictionary::flag", d.flag.to_string());
         }
-        scan_dictionaries(&d.children, add);
+        open.extend(d.children.iter().rev());
     }
 }
 

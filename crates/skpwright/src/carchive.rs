@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use crate::entity::{read_body, Entity};
+use crate::entity::{reader_of, Entity};
 
 const W_NULL: u16 = 0x0000;
 const W_NEW_CLASS: u16 = 0xFFFF;
@@ -55,11 +55,24 @@ impl Stall {
     }
 }
 
+/// A tag as read, before the body of the object it starts.
+enum Opened {
+    /// It starts no object.
+    Pointer(Child),
+    /// An object of the class `name`, whose tag is at `start`.
+    Object {
+        name: String,
+        start: usize,
+        index: usize,
+    },
+}
+
 /// The result of reading one tagged pointer. Mirrors Python's tri-state return
 /// (`None` / an object / an unresolved `Ref`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Child {
     /// Null pointer.
+    #[default]
     Null,
     /// Points at an object already present in the map (inline-new just parsed,
     /// or a back-ref to an existing object). Not a resolution constraint.
@@ -333,7 +346,23 @@ impl<'a> CArchive<'a> {
         r
     }
 
+    /// The recursion of the walk: its frame holds little, the tag and the
+    /// outcome being taken in functions of their own.
     fn read_object_inner(&mut self) -> Result<ReadOutcome, Stall> {
+        let (name, start, index) = match self.open_object()? {
+            Opened::Pointer(child) => return Ok(ReadOutcome::Decoded(child)),
+            Opened::Object { name, start, index } => (name, start, index),
+        };
+        let Some(read) = reader_of(self, &name) else {
+            return self.skip_object(name, start, index);
+        };
+        self.map[index] = Slot::Object(read(self)?);
+        Ok(ReadOutcome::Decoded(Child::Obj(index)))
+    }
+
+    /// Read a tag and, where it starts an object, give the object its slot.
+    #[inline(never)]
+    fn open_object(&mut self) -> Result<Opened, Stall> {
         let start = self.pos;
         // The expectation is consumed by THIS tag, whatever it turns out to
         // be — nested reads inside a body must never inherit it.
@@ -348,7 +377,7 @@ impl<'a> CArchive<'a> {
         }
 
         let (is_class, new_class, idx): (bool, bool, usize) = if wtag == W_NULL {
-            return Ok(ReadOutcome::Decoded(Child::Null));
+            return Ok(Opened::Pointer(Child::Null));
         } else if wtag == W_BIG_OBJ {
             let obtag = self.u4()?;
             let is_class = (obtag & DW_BIG_CLASS) != 0;
@@ -365,14 +394,14 @@ impl<'a> CArchive<'a> {
         if !is_class {
             // object back-reference
             if idx == 0 {
-                return Ok(ReadOutcome::Decoded(Child::Null));
+                return Ok(Opened::Pointer(Child::Null));
             }
             if idx < self.map.len() {
                 if let Slot::Object(_) = self.map[idx] {
-                    return Ok(ReadOutcome::Decoded(Child::Obj(idx)));
+                    return Ok(Opened::Pointer(Child::Obj(idx)));
                 }
             }
-            return Ok(ReadOutcome::Decoded(Child::Ref(idx)));
+            return Ok(Opened::Pointer(Child::Ref(idx)));
         }
 
         let name: String = if new_class {
@@ -387,7 +416,7 @@ impl<'a> CArchive<'a> {
             }
             self.pos += namelen;
             // Phase 0.2: record the stream's own schema declaration for
-            // dispatch-time range checks in entity::read_body.
+            // dispatch-time range checks in entity::reader_of.
             self.seen_schemas
                 .insert(String::from_utf8_lossy(raw).into_owned(), schema);
             let name = String::from_utf8_lossy(raw).into_owned();
@@ -476,52 +505,52 @@ impl<'a> CArchive<'a> {
 
         // register the object BEFORE its body (cycle-safe: back-refs to it during
         // the body read resolve to this slot, matching MFC / the Python reference)
-        let obj_index = self.map.len();
+        let index = self.map.len();
         self.push_slot(Slot::Object(Entity::Other(name.clone())), start)?;
+        Ok(Opened::Object { name, start, index })
+    }
 
-        match read_body(self, &name) {
-            Ok(Some(entity)) => {
-                self.map[obj_index] = Slot::Object(entity);
-                Ok(ReadOutcome::Decoded(Child::Obj(obj_index)))
-            }
-            Ok(None) => {
-                // No reader ran (unknown class, or Phase 0.2's schema
-                // downgrade). If a SkipRule can delimit the body, consume it
-                // and keep the placeholder slot — exactly one map slot, so
-                // later back-refs stay aligned (Phase 0.3). Else rewind so
-                // the caller sees the tag, and stall.
-                let rule = self
-                    .skip_rules
-                    .get(&name)
-                    .copied()
-                    .or_else(|| crate::entity::default_skip_rule(&name));
-                if let Some(rule) = rule {
-                    let body_start = self.pos;
-                    let n = match rule {
-                        SkipRule::Fixed(n) => Some(n),
-                        SkipRule::Dynamic(f) => f(self.d, body_start),
-                    };
-                    if let Some(n) = n {
-                        if body_start + n <= self.d.len() {
-                            self.pos = body_start + n;
-                            self.skipped.push(SkipRecord {
-                                class: name.clone(),
-                                at: body_start,
-                                bytes: n,
-                            });
-                            return Ok(ReadOutcome::Skipped {
-                                child: Child::Obj(obj_index),
-                                class: name,
-                                bytes: n,
-                            });
-                        }
-                    }
+    /// An object no reader ran for (unknown class, or Phase 0.2's schema
+    /// downgrade). If a SkipRule can delimit the body, consume it and keep
+    /// the placeholder slot, exactly one map slot, so later back-refs stay
+    /// aligned (Phase 0.3). Else rewind so the caller sees the tag, and
+    /// stall.
+    #[inline(never)]
+    fn skip_object(
+        &mut self,
+        name: String,
+        start: usize,
+        index: usize,
+    ) -> Result<ReadOutcome, Stall> {
+        let rule = self
+            .skip_rules
+            .get(&name)
+            .copied()
+            .or_else(|| crate::entity::default_skip_rule(&name));
+        if let Some(rule) = rule {
+            let body_start = self.pos;
+            let n = match rule {
+                SkipRule::Fixed(n) => Some(n),
+                SkipRule::Dynamic(f) => f(self.d, body_start),
+            };
+            if let Some(n) = n {
+                if body_start + n <= self.d.len() {
+                    self.pos = body_start + n;
+                    self.skipped.push(SkipRecord {
+                        class: name.clone(),
+                        at: body_start,
+                        bytes: n,
+                    });
+                    return Ok(ReadOutcome::Skipped {
+                        child: Child::Obj(index),
+                        class: name,
+                        bytes: n,
+                    });
                 }
-                self.pos = start;
-                Err(Stall::new(name, start, obj_index))
             }
-            Err(stall) => Err(stall),
         }
+        self.pos = start;
+        Err(Stall::new(name, start, index))
     }
 }
 

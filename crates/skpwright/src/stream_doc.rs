@@ -38,7 +38,7 @@ enum Site {
 /// release the grammar does not hold is refused by its release
 /// ([`crate::Release::grammar`]).
 pub(crate) fn repacked(d: &[u8]) -> Result<Vec<u8>, Error> {
-    crate::stream_file::File17::read(d)?.write()
+    crate::stream_file::File17::read(d)?.into_bytes()
 }
 
 /// [`StreamDocument::verify`] of a file's bytes.

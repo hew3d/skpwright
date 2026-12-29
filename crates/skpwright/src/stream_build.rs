@@ -759,7 +759,7 @@ fn named(d: &crate::Dictionary, release: Release, next_id: &mut u32, lost: &mut 
             .entries
             .iter()
             .filter_map(|(k, v)| {
-                if k.is_empty() || depth(v) > 8 {
+                if k.is_empty() || crate::arrays_deeper_than(v, 8) {
                     *lost += 1;
                     return None;
                 }
@@ -804,14 +804,6 @@ fn without_transforms(v: &crate::Value, lost: &mut usize) -> Option<crate::Value
                 .collect(),
         )),
         other => Some(other.clone()),
-    }
-}
-
-/// How deep a value nests arrays.
-fn depth(v: &crate::Value) -> usize {
-    match v {
-        crate::Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
-        _ => 0,
     }
 }
 
@@ -5628,6 +5620,7 @@ pub(crate) fn from_model_for(model: &RawModel, release: Release) -> Result<Built
             Release::grammar_releases()
         )));
     }
+    crate::archive_build::check_arrays(model)?;
     let (model, left_out) = crate::carried::loop_uses::without_open_loops(model)?;
     let model = &*model;
     // What the model carries, held to the model as it was handed over.

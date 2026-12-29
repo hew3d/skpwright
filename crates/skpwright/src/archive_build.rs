@@ -11,7 +11,7 @@
 //! highest persistent id. Scenes refer to entities by those ids, so the
 //! model's `hidden_entities` and `active_section_planes` resolve.
 
-use crate::{CarriedFamily, Note, NoteKind};
+use crate::{CarriedFamily, Note, NoteKind, MAX_ARRAYS, MAX_NESTING};
 use std::collections::{HashMap, HashSet};
 
 use crate::archive_doc::ArchiveDocument;
@@ -3112,6 +3112,34 @@ fn unheld_notes(model: &RawModel) -> Vec<Note> {
     notes
 }
 
+/// The check that comes before every other of a write and of
+/// [`Model::validate`](crate::Model::validate): a dictionary the writers
+/// write holds no value with arrays nested past [`MAX_ARRAYS`]. What copies
+/// or writes a value afterwards recurses over it, to that depth at most.
+pub(crate) fn check_arrays(model: &RawModel) -> Result<(), Error> {
+    // Each dictionary and its level below those of the owner; what lies past
+    // the nesting limit is cut unseen.
+    let mut open: Vec<(&crate::Dictionary, usize)> = Vec::new();
+    for a in &model.dictionaries {
+        open.extend(a.dictionaries.iter().map(|d| (d, 0)));
+        while let Some((d, level)) = open.pop() {
+            for (key, value) in &d.entries {
+                if crate::arrays_deeper_than(value, MAX_ARRAYS + 1) {
+                    return Err(Error::invalid_model(format!(
+                        "model cannot be written: the value {key:?} of the dictionary {:?} \
+                         holds arrays nested more than {MAX_ARRAYS} levels below another",
+                        d.name
+                    )));
+                }
+            }
+            if level < MAX_NESTING {
+                open.extend(d.children.iter().map(|c| (c, level + 1)));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Refuse a model whose indices do not fit together: every edge and ring
 /// index must name a vertex of its run, every ring must be closed by
 /// edges of its run (each consecutive pair, including the last to the
@@ -3284,12 +3312,14 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
 /// [`validate`] of `model` as the archive writer checks it: a slot path read
 /// from a file follows what it named there.
 pub(crate) fn validate_followed(model: &RawModel) -> Result<(), Error> {
+    check_arrays(model)?;
     if !model.carried.has_slot_owners() {
         return validate(model);
     }
     let carried = model.carried.matching(model);
+    let (model, _) = model.within_nesting();
     validate(&crate::archive_build_features::follow_slot_paths(
-        model, &carried,
+        &model, &carried,
     ))
 }
 
@@ -3337,6 +3367,7 @@ pub(crate) fn from_model(
     model: &RawModel,
     target: crate::ArchiveTarget,
 ) -> Result<ArchiveDocument, Error> {
+    check_arrays(model)?;
     let (model, left_out) = crate::carried::loop_uses::without_open_loops(model)?;
     let model = &*model;
     // What the model carries, held to the model as it was handed over.

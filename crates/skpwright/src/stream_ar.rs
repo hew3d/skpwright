@@ -112,6 +112,13 @@ impl Constant {
     }
 }
 
+/// `e` in the body of an object.
+#[cold]
+#[inline(never)]
+fn in_class(e: Error, body: &Body) -> Error {
+    e.prefixed(&format!("{}: ", body.class_name()))
+}
+
 /// What a reader that collects ([`Ar::collector`]) holds when the file
 /// is read: every object as the entity the model is built from, by
 /// slot, and the records of the classes the settings are read from.
@@ -739,20 +746,32 @@ impl<'a> Ar<'a> {
 
     /// An object pointer (§3.1): null, a back-reference, or a new object
     /// with its body.
+    ///
+    /// An object's body holds pointers of its own, to [`MAX_DEPTH`], so the
+    /// frames between one call and the next are kept small: a body being
+    /// read or written is on the heap, and what is done before and after it
+    /// and the texts of the errors are in functions of their own
+    /// (`#[inline(never)]`).
     pub fn ptr(&mut self, p: &mut Ptr) -> R {
         self.depth += 1;
         let r = if self.depth > MAX_DEPTH {
-            Err(self.layout_err(format!(
-                "objects nest deeper than {MAX_DEPTH} at {:#x}",
-                self.pos()
-            )))
+            Err(self.too_deep())
         } else if self.reading() {
-            self.read_ptr().map(|v| *p = v)
+            self.read_ptr(p)
         } else {
             self.write_ptr(p)
         };
         self.depth -= 1;
         r
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn too_deep(&self) -> Error {
+        self.layout_err(format!(
+            "objects nest deeper than {MAX_DEPTH} at {:#x}",
+            self.pos()
+        ))
     }
 
     /// A pointer that must be null or name an object of one of `classes`.
@@ -767,18 +786,39 @@ impl<'a> Ar<'a> {
         };
         match class {
             Some(c) if classes.contains(&c) => Ok(()),
-            other => Err(self.layout_err(format!(
-                "pointer at {at:#x} names {other:?}, expected one of {classes:?}"
-            ))),
+            other => Err(self.other_class(at, other, classes)),
         }
     }
 
-    fn read_ptr(&mut self) -> R<Ptr> {
+    #[cold]
+    #[inline(never)]
+    fn other_class(&self, at: usize, other: Option<&str>, classes: &[&str]) -> Error {
+        self.layout_err(format!(
+            "pointer at {at:#x} names {other:?}, expected one of {classes:?}"
+        ))
+    }
+
+    fn read_ptr(&mut self, p: &mut Ptr) -> R {
         let at = self.pos;
+        let Some(mut object) = self.open_object(p, at)? else {
+            return Ok(());
+        };
+        let read = crate::stream_file::layout(self, &mut object.body);
+        *p = self.close_object(object, at, read)?;
+        Ok(())
+    }
+
+    /// Read a tag: `None` where it starts no object, and `p` is then what
+    /// it says; else the object, its body not yet read.
+    #[inline(never)]
+    fn open_object(&mut self, p: &mut Ptr, at: usize) -> R<Option<Box<Obj>>> {
         let mut tag = 0u16;
         self.u16(&mut tag)?;
         let class: &'static str = match tag {
-            0 => return Ok(Ptr::Null),
+            0 => {
+                *p = Ptr::Null;
+                return Ok(None);
+            }
             W_NEW_CLASS => {
                 let (mut schema, mut len) = (0u16, 0u16);
                 self.u16(&mut schema)?;
@@ -810,17 +850,21 @@ impl<'a> Ar<'a> {
                 let mut v = 0u32;
                 self.u32(&mut v)?;
                 if v & DW_BIG_CLASS == 0 {
-                    return self.back_ref(v, at);
+                    *p = self.back_ref(v, at)?;
+                    return Ok(None);
                 }
                 self.class_ref(v & !DW_BIG_CLASS, at)?
             }
             t if t & 0x8000 != 0 => self.class_ref(u32::from(t & 0x7FFF), at)?,
-            t => return self.back_ref(u32::from(t), at),
+            t => {
+                *p = self.back_ref(u32::from(t), at)?;
+                return Ok(None);
+            }
         };
         self.slots += 1;
         let id = self.slots;
         self.object_at.insert(id, class);
-        let mut body = Body::new(class)
+        let body = Body::new(class)
             .ok_or_else(|| Error::damaged(format!("no layout for class {class} at {at:#x}")))?;
         if let Some(c) = self.collected.as_mut() {
             // The slot is taken before the body is read: the objects
@@ -838,13 +882,21 @@ impl<'a> Ar<'a> {
                 ..Default::default()
             });
         }
-        let read = crate::stream_file::layout(self, &mut body)
-            .map_err(|e| e.prefixed(&format!("{class} at {at:#x}: ")));
+        Ok(Some(Box::new(Obj { id, body })))
+    }
+
+    /// End an object whose layout gave `read`: what a pointer to it is.
+    #[inline(never)]
+    fn close_object(&mut self, object: Box<Obj>, at: usize, read: R) -> R<Ptr> {
         let frame = self.open.pop();
-        read?;
+        read.map_err(|e| {
+            let class = object.body.class_name();
+            e.prefixed(&format!("{class} at {at:#x}: "))
+        })?;
         let (Some(c), Some(mut frame)) = (self.collected.as_mut(), frame) else {
-            return Ok(Ptr::New(Box::new(Obj { id, body })));
+            return Ok(Ptr::New(object));
         };
+        let Obj { id, body } = *object;
         (frame.end, frame.last) = (self.pos, self.slots);
         c.map[id as usize] =
             crate::carchive::Slot::Object(crate::stream_read::entity(&body, &frame, c.release));
@@ -881,12 +933,35 @@ impl<'a> Ar<'a> {
 
     fn write_ptr(&mut self, p: &mut Ptr) -> R {
         match p {
-            Ptr::Null => self.out.extend_from_slice(&[0, 0]),
-            Ptr::Ref(id) if !self.slot_of_id.contains_key(id) && self.pending.contains_key(id) => {
-                let body = self.pending.remove(id).expect("pending");
-                let mut p = Ptr::New(Box::new(Obj { id: *id, body }));
-                return self.write_ptr(&mut p);
-            }
+            Ptr::New(object) => self.write_object(object),
+            Ptr::Ref(id) => match self.take_pending(*id) {
+                Some(mut object) => self.write_object(&mut object),
+                None => self.write_link(p),
+            },
+            Ptr::Null => self.write_link(p),
+        }
+    }
+
+    /// The object `id` where its first mention writes it.
+    #[inline(never)]
+    fn take_pending(&mut self, id: u32) -> Option<Box<Obj>> {
+        if self.slot_of_id.contains_key(&id) {
+            return None;
+        }
+        let body = self.pending.remove(&id)?;
+        Some(Box::new(Obj { id, body }))
+    }
+
+    fn write_object(&mut self, object: &mut Obj) -> R {
+        self.write_tag(object)?;
+        crate::stream_file::layout(self, &mut object.body).map_err(|e| in_class(e, &object.body))
+    }
+
+    /// A null pointer or a back-reference.
+    #[inline(never)]
+    fn write_link(&mut self, p: &Ptr) -> R {
+        match p {
+            Ptr::Null | Ptr::New(_) => self.out.extend_from_slice(&[0, 0]),
             Ptr::Ref(id) => {
                 let slot = *self.slot_of_id.get(id).ok_or_else(|| {
                     Error::invalid_model(format!(
@@ -900,42 +975,45 @@ impl<'a> Ar<'a> {
                     self.out.extend_from_slice(&slot.to_le_bytes());
                 }
             }
-            Ptr::New(o) => {
-                let class = o.body.class_name();
-                match self.slot_of_class.get(class).copied() {
-                    None => {
-                        let schema = *self.schemas.get(class).ok_or_else(|| {
-                            Error::invalid_model(format!("no schema for class {class}"))
-                        })?;
-                        self.out.extend_from_slice(&W_NEW_CLASS.to_le_bytes());
-                        self.out.extend_from_slice(&schema.to_le_bytes());
-                        self.out
-                            .extend_from_slice(&(class.len() as u16).to_le_bytes());
-                        self.out.extend_from_slice(class.as_bytes());
-                        self.slots += 1;
-                        self.slot_of_class.insert(class, self.slots);
-                    }
-                    Some(c) if c < u32::from(W_BIG) => {
-                        self.out
-                            .extend_from_slice(&(0x8000 | c as u16).to_le_bytes());
-                    }
-                    Some(c) => {
-                        self.out.extend_from_slice(&W_BIG.to_le_bytes());
-                        self.out
-                            .extend_from_slice(&(DW_BIG_CLASS | c).to_le_bytes());
-                    }
-                }
-                self.slots = self
-                    .slots
-                    .checked_add(1)
-                    .filter(|s| *s < DW_BIG_CLASS)
-                    .ok_or_else(|| Error::limit("the store map is full".into()))?;
-                if self.slot_of_id.insert(o.id, self.slots).is_some() {
-                    return invalid_model(format!("object id {} is written twice", o.id));
-                }
-                crate::stream_file::layout(self, &mut o.body)
-                    .map_err(|e| e.prefixed(&format!("{class}: ")))?;
+        }
+        Ok(())
+    }
+
+    /// The tag of an object, which gets its slot.
+    #[inline(never)]
+    fn write_tag(&mut self, o: &Obj) -> R {
+        let class = o.body.class_name();
+        match self.slot_of_class.get(class).copied() {
+            None => {
+                let schema = *self
+                    .schemas
+                    .get(class)
+                    .ok_or_else(|| Error::invalid_model(format!("no schema for class {class}")))?;
+                self.out.extend_from_slice(&W_NEW_CLASS.to_le_bytes());
+                self.out.extend_from_slice(&schema.to_le_bytes());
+                self.out
+                    .extend_from_slice(&(class.len() as u16).to_le_bytes());
+                self.out.extend_from_slice(class.as_bytes());
+                self.slots += 1;
+                self.slot_of_class.insert(class, self.slots);
             }
+            Some(c) if c < u32::from(W_BIG) => {
+                self.out
+                    .extend_from_slice(&(0x8000 | c as u16).to_le_bytes());
+            }
+            Some(c) => {
+                self.out.extend_from_slice(&W_BIG.to_le_bytes());
+                self.out
+                    .extend_from_slice(&(DW_BIG_CLASS | c).to_le_bytes());
+            }
+        }
+        self.slots = self
+            .slots
+            .checked_add(1)
+            .filter(|s| *s < DW_BIG_CLASS)
+            .ok_or_else(|| Error::limit("the store map is full".into()))?;
+        if self.slot_of_id.insert(o.id, self.slots).is_some() {
+            return invalid_model(format!("object id {} is written twice", o.id));
         }
         Ok(())
     }
@@ -945,6 +1023,10 @@ impl<'a> Ar<'a> {
     /// (§14, [`Release::camera_is_object`]): no tag, no store-map slot.
     /// Read, it gets an id of its own past every slot, so the model
     /// finds it as it finds an object; written, its body is written.
+    ///
+    /// Not inlined: its frame would be that of every layout that holds a
+    /// camera.
+    #[inline(never)]
     pub fn inline(&mut self, p: &mut Ptr, class: &'static str) -> R {
         let at = self.pos();
         if self.reading() {

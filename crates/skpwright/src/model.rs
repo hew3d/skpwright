@@ -3969,8 +3969,41 @@ fn dictionary_head(j: &mut Json, d: &crate::Dictionary) {
 }
 
 /// A dictionary value as `[type, value]`; an array's value is a list of
-/// them, a vector's its three numbers, eight bytes a list of numbers.
+/// them, a vector's its three numbers, eight bytes a list of numbers. The
+/// stack it needs does not grow with the depth of the arrays.
 fn value_json(j: &mut Json, v: &crate::Value) {
+    // The elements not yet written of each open array.
+    let mut open = Vec::new();
+    let mut next = Some(v);
+    loop {
+        if let Some(v) = next.take() {
+            if let crate::Value::Array(items) = v {
+                j.begin_arr();
+                j.comma();
+                j.raw_str("array");
+                j.comma();
+                j.begin_arr();
+                open.push(items.iter());
+            } else {
+                scalar_json(j, v);
+            }
+        }
+        let Some(rest) = open.last_mut() else {
+            return;
+        };
+        next = rest.next();
+        if next.is_some() {
+            j.comma();
+        } else {
+            open.pop();
+            j.end_arr();
+            j.end_arr();
+        }
+    }
+}
+
+/// [`value_json`] of a value that is no array.
+fn scalar_json(j: &mut Json, v: &crate::Value) {
     use crate::Value;
     j.begin_arr();
     j.comma();
@@ -4001,16 +4034,8 @@ fn value_json(j: &mut Json, v: &crate::Value) {
             j.comma();
             j.raw_str(s);
         }
-        Value::Array(items) => {
-            j.raw_str("array");
-            j.comma();
-            j.begin_arr();
-            for i in items {
-                j.comma();
-                value_json(j, i);
-            }
-            j.end_arr();
-        }
+        // Written by the caller.
+        Value::Array(_) => j.raw_str("array"),
         Value::Time(t) => {
             j.raw_str("time");
             j.comma();

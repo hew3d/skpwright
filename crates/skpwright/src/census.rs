@@ -435,7 +435,8 @@ pub fn per_occurrence_written(
     out
 }
 
-/// The persistent id the preamble of each object holds, by slot.
+/// The persistent id the preamble of each object holds, by slot. The file
+/// is not changed; a copy of one read from a file could overflow the stack.
 fn pids_by_slot(f: &mut File17) -> HashMap<u32, u32> {
     fn visit(p: &mut Ptr, out: &mut HashMap<u32, u32>) {
         if let Ptr::New(o) = p {
@@ -2087,6 +2088,7 @@ fn archive_leaves(bytes: &[u8], sink: &mut dyn FnMut(Leaf)) -> Result<(), Error>
                 &String::from_utf8_lossy(data),
                 &[],
                 "",
+                0,
             );
         }
         // Another entry, and one that holds nothing its name promises.
@@ -2457,6 +2459,10 @@ fn ns(uri: &str) -> String {
     }
 }
 
+/// How deep [`xml`] descends into elements, past any document seen: each
+/// level is a call and a copy of the text in it.
+const XML_DEPTH: usize = 80;
+
 /// The elements of `s` as leaves under `path`. An element or attribute is
 /// named by its expanded name, namespace URI and local name (X4), never by
 /// its prefix: `{URI}local`, where an element's URI is left out when it is
@@ -2464,12 +2470,15 @@ fn ns(uri: &str) -> String {
 /// prefix no declaration in scope binds stays as written. The declarations
 /// themselves (`@xmlns`, `@xmlns:p`) are leaves, which the census holds to
 /// be encoding. `scope` is the declarations in scope, innermost last.
+/// `depth` is the elements `s` is in; what holds elements past
+/// [`XML_DEPTH`] is one leaf.
 fn xml(
     out: &mut dyn Sink,
     path: &mut String,
     s: &str,
     scope: &[(String, String)],
     parent_ns: &str,
+    depth: usize,
 ) {
     for e in crate::archive_read_features::elements(s) {
         let mut inner_scope = scope.to_vec();
@@ -2525,8 +2534,14 @@ fn xml(
             }
             _ => "",
         };
-        if inner.contains('<') {
-            xml(out, path, inner, &inner_scope, &this_ns);
+        if inner.contains('<') && depth + 1 >= XML_DEPTH {
+            out.push(Leaf {
+                path: format!("{path}#deeper"),
+                owner: None,
+                value: bytes_value(inner.as_bytes()),
+            });
+        } else if inner.contains('<') {
+            xml(out, path, inner, &inner_scope, &this_ns, depth + 1);
         } else if !e.text.is_empty() {
             out.push(Leaf {
                 path: format!("{path}#text"),

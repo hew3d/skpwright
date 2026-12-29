@@ -203,6 +203,83 @@ fn json_holds_every_level() {
     );
 }
 
+/// The walk of a refused file stops at its cap in whatever class nests, not
+/// only in the dictionaries. Here texts, each the last step of the instance
+/// path of the one before, which takes the most stack of any.
+#[test]
+fn nested_texts_stop_the_walk_at_its_cap() {
+    const LEVELS: usize = 500;
+    let file = std::thread::Builder::new()
+        .stack_size(BUILD_STACK)
+        .spawn(|| {
+            let mut m = skpwright::Model::new();
+            let anchor = skpwright::Anchor::Point([0.0; 3]);
+            m.add_text(
+                skpwright::Entities::Root,
+                "x",
+                anchor,
+                skpwright::TextData::default(),
+            )
+            .unwrap();
+            let options = skpwright::WriteOptions::new().release(Release::R2017);
+            m.to_bytes(&options).unwrap().bytes
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    let name = b"\x05\x00CText";
+    let at = file.windows(name.len()).position(|w| w == name).unwrap() - 4;
+    let mut open = file[at..at + 4 + name.len()].to_vec();
+    // No attributes, no id, the drawing base, no font, the position on the
+    // screen, the anchor with neither entity, and a path of one step.
+    open.extend([0; 2 + 1 + 10 + 2 + 16 + 8 + 24 + 2 + 2]);
+    open.extend(1u32.to_le_bytes());
+    let mut nested = file[..at].to_vec();
+    nested.extend(open.repeat(LEVELS));
+    nested.extend(&file[at..]);
+    std::thread::Builder::new()
+        .stack_size(WRITE_STACK)
+        .spawn(move || {
+            let read = skpwright::Model::parse(&nested).unwrap();
+            assert!(
+                read.diagnostics().iter().any(|d| matches!(
+                    d,
+                    skpwright::Diagnostic::ContinuousFallback { detail, .. }
+                        if detail == "<recursion limit>"
+                )),
+                "{:?}",
+                read.diagnostics()
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The census and the ledger of a file whose XML nests elements of
+/// different names, which each hold the next.
+#[test]
+fn nested_xml_is_listed_to_a_limit() {
+    let file = common::corpus_bytes("2027/g-pbr-full.skp");
+    let mut doc = skpwright::unstable::ArchiveDocument::open(&file).unwrap();
+    let xml: String = (0..5000).map(|k| format!("<e{k}>")).collect();
+    let end: String = (0..5000).rev().map(|k| format!("</e{k}>")).collect();
+    doc.set_entry("materials/PbrFull/deep.xml", (xml + &end).into_bytes());
+    let file = doc.write().unwrap();
+    std::thread::Builder::new()
+        .stack_size(WRITE_STACK)
+        .spawn(move || {
+            let leaves = skpwright::unstable::census::leaves(&file).unwrap();
+            let deeper = |l: &&skpwright::unstable::census::Leaf| l.path.ends_with("#deeper");
+            assert_eq!(leaves.iter().filter(deeper).count(), 1);
+            let mut ledger = skpwright::unstable::undecoded::Ledger::default();
+            ledger.add("deep", &file).unwrap();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 /// Every writing and reading call on a model whose caller nested a value or
 /// a dictionary far past what any file holds (both built, and dropped, on
 /// the large stack).
@@ -215,11 +292,19 @@ mod values_nested_by_the_caller {
     const LEVELS: usize = 100_000;
 
     fn run(dictionary: impl FnOnce() -> Dictionary + Send, check: impl FnOnce(&Model) + Send) {
+        run_on(Model::new, dictionary, check);
+    }
+
+    fn run_on(
+        model: impl FnOnce() -> Model + Send,
+        dictionary: impl FnOnce() -> Dictionary + Send,
+        check: impl FnOnce(&Model) + Send,
+    ) {
         std::thread::scope(|s| {
             std::thread::Builder::new()
                 .stack_size(BUILD_STACK)
                 .spawn_scoped(s, || {
-                    let mut m = Model::new();
+                    let mut m = model();
                     m.set_attributes(OwnerId::Model, vec![dictionary()])
                         .unwrap();
                     std::thread::scope(|s| {
@@ -246,7 +331,6 @@ mod values_nested_by_the_caller {
     }
 
     #[test]
-    #[ignore = "recursion over values a caller nests"]
     fn a_deep_array_is_refused_by_the_writers() {
         run(
             || {
@@ -272,6 +356,161 @@ mod values_nested_by_the_caller {
                 }
             },
         );
+    }
+
+    fn array(levels: usize) -> Value {
+        (0..levels).fold(Value::Int(7), |v, _| Value::Array(vec![v]))
+    }
+
+    fn holding(v: Value) -> Dictionary {
+        let mut d = Dictionary::new("a");
+        d.entries = vec![("v".to_string(), v)];
+        d
+    }
+
+    /// The deepest array a write takes, on the model and in the XML of a
+    /// material, and one level more.
+    #[test]
+    fn arrays_are_written_to_the_limit() {
+        const ARRAYS: usize = 65;
+        super::on_small_stack(
+            || {
+                let mut m = super::model("2017/box.skp");
+                for owner in [super::Owner::Model, super::Owner::Material(0)] {
+                    super::add(&mut m, owner, holding(array(ARRAYS)));
+                }
+                m
+            },
+            |raw| {
+                let m = Model::from_raw(raw.clone());
+                assert!(!unwritable(&m));
+                for release in [Release::R3, Release::R7, Release::R2017, Release::R2027] {
+                    m.to_bytes(&WriteOptions::new().release(release)).unwrap();
+                }
+            },
+        );
+        for at in [0, 16] {
+            let make = move || {
+                let mut d = holding(array(ARRAYS + 1));
+                for _ in 0..at {
+                    let mut up = Dictionary::new("up");
+                    up.children.push(d);
+                    d = up;
+                }
+                d
+            };
+            run(make, |m| {
+                assert!(unwritable(m));
+                let options = WriteOptions::new().unchecked();
+                let e = m.to_bytes(&options).expect_err("written");
+                assert_eq!(e.kind(), ErrorKind::InvalidModel, "{e}");
+            });
+        }
+    }
+
+    /// What lies past the nesting limit is left out, whatever it holds.
+    #[test]
+    fn an_array_in_a_dictionary_left_out_is_no_fault() {
+        run(
+            || {
+                (0..LIMIT + 1).fold(holding(array(LEVELS)), |d, _| {
+                    let mut up = Dictionary::new("up");
+                    up.children.push(d);
+                    up
+                })
+            },
+            |m| {
+                reads(m);
+                assert!(!unwritable(m));
+                for release in [Release::R2017, Release::R2027] {
+                    let written = m.to_bytes(&WriteOptions::new().release(release)).unwrap();
+                    assert!(written.notes.iter().any(|n| n.message() == deep_note(1)));
+                }
+            },
+        );
+    }
+
+    /// The first element of a wide array is not the deepest.
+    #[test]
+    fn a_deep_array_after_shallow_ones_is_found() {
+        run(
+            || {
+                holding(Value::Array(vec![
+                    array(2),
+                    Value::Nil,
+                    array(65),
+                    array(1),
+                ]))
+            },
+            |m| assert!(unwritable(m)),
+        );
+        run(
+            || holding(Value::Array(vec![array(64); 100])),
+            |m| assert!(!unwritable(m)),
+        );
+    }
+
+    /// `g-pbr-full.skp` with a texture slot at an entry of another material's
+    /// folder.
+    fn with_slot_path() -> Vec<u8> {
+        const FOLDER: &str = "materials/PbrFull/";
+        let file = super::common::corpus_bytes("2027/g-pbr-full.skp");
+        let mut doc = skpwright::unstable::ArchiveDocument::open(&file).unwrap();
+        let (own, name) = ("./tex.png", "materials/Default/other.png");
+        let image = doc.entry(&format!("{FOLDER}tex.png")).unwrap().to_vec();
+        let entry = format!("{FOLDER}material.xml");
+        let xml = String::from_utf8(doc.entry(&entry).unwrap().to_vec()).unwrap();
+        let other = xml.replacen(&format!("path=\"{own}\""), &format!("path=\"{name}\""), 1);
+        assert_ne!(xml, other);
+        doc.set_entry(&entry, other.into_bytes());
+        doc.set_entry(name, image);
+        doc.write().unwrap()
+    }
+
+    /// The check of a model that holds images by slot path copies it where a
+    /// path follows its material: the dictionaries are cut first.
+    #[test]
+    fn a_deep_dictionary_is_checked_beside_slot_paths() {
+        run_on(
+            || {
+                let mut m = Model::parse(&with_slot_path()).unwrap();
+                let all: Vec<_> = m.materials().collect();
+                for (k, id) in all.into_iter().enumerate() {
+                    m.material_mut(id)
+                        .unwrap()
+                        .set_name(&format!("renamed {k}"))
+                        .unwrap();
+                }
+                m
+            },
+            || super::chain(super::DEPTH),
+            |m| {
+                assert!(!unwritable(m));
+                m.to_bytes(&WriteOptions::new().release(Release::R2027))
+                    .unwrap();
+            },
+        );
+    }
+
+    /// Every form of a value, with arrays among them, as the JSON holds it.
+    #[test]
+    fn json_of_nested_arrays_keeps_its_form() {
+        let v = Value::Array(vec![
+            Value::Int(1),
+            Value::Array(vec![]),
+            Value::Array(vec![Value::Bool(true), Value::Array(vec![Value::Nil])]),
+            Value::Text("x".into()),
+        ]);
+        let mut raw = super::model("2017/box.skp");
+        super::add(&mut raw, super::Owner::Model, holding(v));
+        let want = r#"["v",["array",[["int",1],["array",[]],["array",[["bool",true],["array",[["nil"]]]]],["text","x"]]]]"#;
+        assert!(raw.to_json().contains(want));
+    }
+
+    fn unwritable(m: &Model) -> bool {
+        m.validate()
+            .iter()
+            .any(|f| f.kind == FindingKind::Unwritable)
     }
 
     #[test]

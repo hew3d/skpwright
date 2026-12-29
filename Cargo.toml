@@ -19,6 +19,14 @@ rust-version = "1.100"
 [profile.release]
 opt-level = 3
 
+# `release` with the checks a release build leaves out. The hostile-input
+# tests also run under it, so that an overflow that wraps in `release` and a
+# failed `debug_assert!` stop them.
+[profile.checked]
+inherits = "release"
+overflow-checks = true
+debug-assertions = true
+
 # The profile of the release builds (scripts/dist/). Separate from `release`,
 # which the test gate builds with and which these settings would slow down.
 # The binding crates give their own `release` profiles the same values.

@@ -380,7 +380,10 @@ pub enum Value {
     Time(u32),
     /// A string.
     Text(String),
-    /// A list of values, which may hold lists.
+    /// A list of values, which may hold lists. A write refuses a model with
+    /// a list nested more than 64 levels below another. Cloning, comparing
+    /// or dropping lists built in code and nested thousands of levels deep
+    /// can overflow the stack, depending on the size of the thread's stack.
     Array(Vec<Value>),
     /// Eight bytes of a type that is not decoded (2017 type `0x0c`).
     Bytes8([u8; 8]),
@@ -409,6 +412,36 @@ pub enum Value {
 /// The deepest level of [`Dictionary::children`] read and written, counted
 /// in dictionaries below those of the owner.
 pub(crate) const MAX_NESTING: usize = 16;
+
+/// The deepest nesting of [`Value::Array`] a model is written with, counted
+/// in arrays around the innermost one, as [`MAX_NESTING`] counts
+/// dictionaries. The readers stop at 8 such levels in a stream file and 32
+/// in an archive file, so only a model built in code passes it.
+pub(crate) const MAX_ARRAYS: usize = 64;
+
+/// Whether `value` nests arrays in more than `limit` levels, an array of
+/// scalars being one level. The stack it needs does not grow with their
+/// depth: what recurses over a value is called after this has bounded it.
+pub(crate) fn arrays_deeper_than(value: &Value, limit: usize) -> bool {
+    let Value::Array(items) = value else {
+        return false;
+    };
+    // The elements not yet looked at of each open array.
+    let mut open = vec![items.iter()];
+    while open.len() <= limit {
+        let Some(rest) = open.last_mut() else {
+            return false;
+        };
+        match rest.next() {
+            Some(Value::Array(items)) => open.push(items.iter()),
+            Some(_) => {}
+            None => {
+                open.pop();
+            }
+        }
+    }
+    true
+}
 
 /// How many dictionaries `set` holds, those below them included.
 pub(crate) fn count_dictionaries(set: &[Dictionary]) -> usize {
