@@ -38,3 +38,9 @@ bindings/python/python/skpwright/*.so
 bindings/python/python/skpwright/*.pyd
 .pytest_cache
 *.egg-info
+
+# Fuzzing
+fuzz/corpus/
+fuzz/artifacts/
+fuzz/coverage/
+fuzz/target/

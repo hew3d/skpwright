@@ -202,3 +202,102 @@ fn json_holds_every_level() {
         },
     );
 }
+
+/// Every writing and reading call on a model whose caller nested a value or
+/// a dictionary far past what any file holds (both built, and dropped, on
+/// the large stack).
+mod values_nested_by_the_caller {
+    use super::{deep_note, BUILD_STACK, LIMIT, WRITE_STACK};
+    use skpwright::{
+        Dictionary, ErrorKind, FindingKind, Model, OwnerId, Release, Value, WriteOptions,
+    };
+
+    const LEVELS: usize = 100_000;
+
+    fn run(dictionary: impl FnOnce() -> Dictionary + Send, check: impl FnOnce(&Model) + Send) {
+        std::thread::scope(|s| {
+            std::thread::Builder::new()
+                .stack_size(BUILD_STACK)
+                .spawn_scoped(s, || {
+                    let mut m = Model::new();
+                    m.set_attributes(OwnerId::Model, vec![dictionary()])
+                        .unwrap();
+                    std::thread::scope(|s| {
+                        std::thread::Builder::new()
+                            .stack_size(WRITE_STACK)
+                            .spawn_scoped(s, || check(&m))
+                            .unwrap()
+                            .join()
+                            .unwrap();
+                    });
+                    drop(m);
+                })
+                .unwrap()
+                .join()
+                .unwrap();
+        });
+    }
+
+    fn reads(m: &Model) {
+        let _ = m.validate();
+        let _ = m.to_json();
+        let _ = m.mesh_json();
+        assert_eq!(m.attributes(OwnerId::Model).len(), 1);
+    }
+
+    #[test]
+    #[ignore = "recursion over values a caller nests"]
+    fn a_deep_array_is_refused_by_the_writers() {
+        run(
+            || {
+                let mut v = Value::Int(7);
+                for _ in 0..LEVELS {
+                    v = Value::Array(vec![v]);
+                }
+                let mut d = Dictionary::new("a");
+                d.entries = vec![("v".to_string(), v)];
+                d
+            },
+            |m| {
+                reads(m);
+                assert!(m
+                    .validate()
+                    .iter()
+                    .any(|f| f.kind == FindingKind::Unwritable));
+                for release in [Release::R2017, Release::R2027] {
+                    let e = m
+                        .to_bytes(&WriteOptions::new().release(release))
+                        .expect_err("written");
+                    assert_eq!(e.kind(), ErrorKind::InvalidModel, "{release}: {e}");
+                }
+            },
+        );
+    }
+
+    #[test]
+    fn a_deep_dictionary_is_written_with_the_note() {
+        run(
+            || {
+                let mut d = Dictionary::new("deep");
+                for _ in 1..LEVELS {
+                    let mut up = Dictionary::new("deep");
+                    up.children.push(d);
+                    d = up;
+                }
+                d
+            },
+            |m| {
+                reads(m);
+                for release in [Release::R2017, Release::R2027] {
+                    let written = m.to_bytes(&WriteOptions::new().release(release)).unwrap();
+                    let want = deep_note(LEVELS - 1 - LIMIT);
+                    assert!(
+                        written.notes.iter().any(|n| n.message() == want),
+                        "{release}: {:?}",
+                        written.notes
+                    );
+                }
+            },
+        );
+    }
+}

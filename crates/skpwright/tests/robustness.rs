@@ -1,6 +1,22 @@
 //! Deterministic mutation-fuzz smoke test: damaged files may be refused but
 //! must never panic any public entry point that takes bytes.
 
+// The bodies the fuzz targets share, declared here so that the ordinary
+// checks compile and lint them.
+#[cfg(feature = "unstable")]
+// The interpreter fills one field at a time, and the pinned lints would
+// ask for newer std calls than the library's own toolchain floor has.
+#[allow(clippy::field_reassign_with_default, clippy::manual_is_multiple_of)]
+mod hostile;
+
+// The generated inputs and what is expected of each.
+#[cfg(feature = "unstable")]
+#[path = "hostile/expect.rs"]
+mod expect;
+#[cfg(feature = "unstable")]
+#[path = "hostile/generate.rs"]
+mod generate;
+
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 

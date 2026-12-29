@@ -14,14 +14,31 @@ skpwright = { path = "../crates/skpwright", features = ["unstable"] }
 # Its own workspace root: the fuzz package is not a member of the main workspace.
 [workspace]
 
+# Overflow and debug assertions trap in the library as built for fuzzing.
+[profile.release]
+overflow-checks = true
+debug-assertions = true
+
 [[bin]]
-name = "parse_bytes"
-path = "fuzz_targets/parse_bytes.rs"
+name = "parse"
+path = "fuzz_targets/parse.rs"
 test = false
 doc = false
 
 [[bin]]
 name = "roundtrip"
 path = "fuzz_targets/roundtrip.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "use"
+path = "fuzz_targets/use.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "edit"
+path = "fuzz_targets/edit.rs"
 test = false
 doc = false
