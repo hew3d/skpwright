@@ -131,10 +131,11 @@ impl Model {
         self.model.to_json()
     }
 
-    /// The model's meshes as JSON text.
+    /// The model's meshes as JSON text. Throws when they cannot be produced,
+    /// as when a limit is reached.
     #[wasm_bindgen(js_name = meshJson)]
-    pub fn mesh_json(&self) -> String {
-        self.model.mesh_json()
+    pub fn mesh_json(&self) -> Result<String, JsError> {
+        self.model.mesh_json().map_err(|e| error(e.to_string()))
     }
 
     /// Write the model for the target named. Without `env` the save time is

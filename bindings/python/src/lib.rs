@@ -277,7 +277,7 @@ impl Model {
     }
 
     fn mesh_json(&self, py: Python<'_>) -> PyResult<String> {
-        detached(py, || Ok(self.model.mesh_json()))
+        detached(py, || Ok(self.model.mesh_json()?))
     }
 
     /// The file written for the release `to`, and the notes.

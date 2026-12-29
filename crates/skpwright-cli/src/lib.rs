@@ -1136,13 +1136,39 @@ fn validate(p: &Parsed, io: &mut Io) -> i32 {
         );
     }
     let _ = writeln!(io.out, "{} findings", findings.len());
+    verdict(&p.files[0], &findings, io)
+}
+
+/// The status of `validate` for `findings` of `file`. A check that stopped
+/// at its work limit fails the command and is named on stderr: the rest of
+/// the model is unknown, so it is not called invalid, unless real findings
+/// are there as well.
+fn verdict(file: &Path, findings: &[skpwright::Finding], io: &mut Io) -> i32 {
     let found = findings.iter().any(|f| {
         [f.in_stream, f.in_archive]
             .iter()
             .any(|e| matches!(e, skpwright::Effect::Altered | skpwright::Effect::Refused))
     });
+    let stopped = findings
+        .iter()
+        .find(|f| f.kind == skpwright::FindingKind::Unchecked);
+    if let Some(stopped) = stopped {
+        io.error(&format!(
+            "{}: {}; the model is not fully checked",
+            file.display(),
+            stopped.message
+        ));
+    }
+    status(found, stopped.is_some())
+}
+
+/// The status of a model with real findings (`found`) and a check that
+/// stopped at its work limit (`stopped`).
+fn status(found: bool, stopped: bool) -> i32 {
     if found {
         FOUND
+    } else if stopped {
+        FAILED
     } else {
         OK
     }
@@ -1210,6 +1236,60 @@ fn copy(p: &Parsed, io: &mut Io) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn verdict_and_stderr(findings: &[skpwright::Finding]) -> (i32, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = {
+            let mut io = Io {
+                out: &mut out,
+                err: &mut err,
+                quiet: false,
+            };
+            verdict(Path::new("box.skp"), findings, &mut io)
+        };
+        (code, String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn a_check_stopped_at_its_limit_fails_and_is_named_not_called_invalid() {
+        let l = 39.37;
+        let mut m = skpwright::Model::new();
+        m.add_face(
+            skpwright::Entities::Root,
+            &[[0.0, 0.0, 0.0], [l, 0.0, 0.0], [l, l, 0.0], [0.0, l, 0.0]],
+            &[],
+        )
+        .unwrap();
+        m.set_limits(&skpwright::ReadOptions::new().work(0));
+        let findings = m.validate();
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.kind == skpwright::FindingKind::Unchecked),
+            "{findings:?}"
+        );
+        let real: Vec<_> = findings
+            .iter()
+            .filter(|f| f.kind != skpwright::FindingKind::Unchecked)
+            .collect();
+        assert!(real.is_empty(), "{real:?}");
+        let (code, err) = verdict_and_stderr(&findings);
+        assert_eq!(code, FAILED);
+        assert_ne!(code, FOUND);
+        assert!(
+            err.contains("validation stopped at the work limit of 0 units"),
+            "{err}"
+        );
+        assert!(err.contains("box.skp"), "{err}");
+    }
+
+    #[test]
+    fn a_stopped_check_beside_real_findings_is_invalid() {
+        assert_eq!(status(true, true), FOUND);
+        assert_eq!(status(true, false), FOUND);
+        assert_eq!(status(false, true), FAILED);
+        assert_eq!(status(false, false), OK);
+    }
 
     #[test]
     fn a_mistyped_command_suggests_the_real_one() {
