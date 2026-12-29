@@ -474,7 +474,9 @@ pub unsafe extern "C" fn skpwright_model_json(m: *mut SkpwrightModel) -> *const 
 /// `skpwright_free`): per-run vertices (meters) / edges / faces, plus the
 /// composed `scene` leaves (run + row-major 4×4 world matrix + inherited
 /// material slot) — everything needed to assemble the world-space model.
-/// Returns NULL if `m` is NULL, and sets the error.
+/// Returns NULL if `m` is NULL, and sets the error. It also returns NULL,
+/// with the error set, when the mesh cannot be produced, as when a limit is
+/// reached; nothing is kept then, so a later call tries again.
 ///
 /// # Safety
 /// `m` must be NULL or a handle returned by
@@ -1484,6 +1486,106 @@ mod tests {
             assert_eq!(written.revision(), target.revision(), "{rel}");
             let written = Model::read(&as_2026).unwrap();
             assert_eq!(written.revision(), Some(Revision::R17.number()), "{rel}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod hostile_tests {
+    //! Every file of the hostile set and five corpus files, each with 200
+    //! mutations from a fixed generator, through the C functions. A call that
+    //! ends in a caught panic fails the test (design D15).
+    use super::*;
+    use std::ffi::{CStr, CString};
+
+    /// A xorshift generator; a fixed seed per input keeps every run the same.
+    struct Xorshift(u64);
+
+    impl Xorshift {
+        fn next(&mut self) -> u64 {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+    }
+
+    /// The base inputs: the hostile set, then five corpus files.
+    fn inputs() -> Vec<Vec<u8>> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut paths: Vec<std::path::PathBuf> =
+            std::fs::read_dir(root.join("../skpwright/tests/data/hostile"))
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+        paths.sort();
+        for f in [
+            "2017/box.skp",
+            "2017/curve.skp",
+            "2017/instance-scaled.skp",
+            "2026/box.skp",
+            "2026/curve.skp",
+        ] {
+            paths.push(root.join("../../corpus").join(f));
+        }
+        paths.iter().map(|p| std::fs::read(p).unwrap()).collect()
+    }
+
+    /// A copy of `base` with one to four bytes replaced.
+    fn mutate(base: &[u8], rng: &mut Xorshift) -> Vec<u8> {
+        let mut data = base.to_vec();
+        if !data.is_empty() {
+            for _ in 0..1 + rng.next() % 4 {
+                let at = (rng.next() % data.len() as u64) as usize;
+                data[at] = rng.next() as u8;
+            }
+        }
+        data
+    }
+
+    /// Fails if the last error is the one a caught panic sets.
+    fn no_panic(what: &str) {
+        let e = unsafe { CStr::from_ptr(skpwright_last_error()) }.to_string_lossy();
+        assert!(
+            !e.contains("panic caught at the C ABI boundary"),
+            "{what}: {e}"
+        );
+    }
+
+    #[test]
+    fn mutated_inputs_do_not_panic_at_the_c_boundary() {
+        let target = CString::new("2027").unwrap();
+        for (index, base) in inputs().iter().enumerate() {
+            let mut rng = Xorshift(0x9E37_79B9_7F4A_7C15 ^ (index as u64 + 1));
+            let mut cases = vec![base.clone()];
+            cases.extend((0..200).map(|_| mutate(base, &mut rng)));
+            for data in &cases {
+                unsafe {
+                    let m = skpwright_parse(data.as_ptr(), data.len());
+                    if m.is_null() {
+                        no_panic("parse");
+                        continue;
+                    }
+                    let _ = skpwright_model_json(m);
+                    no_panic("model_json");
+                    let _ = skpwright_mesh_json(m);
+                    no_panic("mesh_json");
+                    let _ = skpwright_definition_count(m);
+                    no_panic("definition_count");
+                    let _ = skpwright_geometry_run_count(m);
+                    no_panic("geometry_run_count");
+                    let (mut out, mut len) = (std::ptr::null_mut(), 0usize);
+                    let _ = skpwright_write_buffer(m, target.as_ptr(), &mut out, &mut len);
+                    no_panic("write_buffer");
+                    if !out.is_null() {
+                        skpwright_buffer_free(out, len);
+                    }
+                    skpwright_free(m);
+                    no_panic("free");
+                }
+            }
         }
     }
 }

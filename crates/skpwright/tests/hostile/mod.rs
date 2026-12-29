@@ -31,6 +31,12 @@ use skpwright::*;
 /// The stack each body runs on.
 pub const STACK: usize = 512 << 10;
 
+/// The limits of every read in a body: at these no input may take long or
+/// much memory.
+pub fn fuzz_limits() -> ReadOptions {
+    ReadOptions::new().work(1 << 24).memory(256 << 20)
+}
+
 /// Run `body` on a thread with a [`STACK`]-byte stack.
 pub fn on_small_stack(data: &[u8], body: fn(&[u8])) {
     std::thread::scope(|scope| {
@@ -190,18 +196,19 @@ pub fn parse(input: &[u8]) {
     let data = framed(input);
     let data: &[u8] = &data;
     let _ = detect_container(data);
-    let _ = inspect(data);
-    let _ = verify(data);
-    let _ = repack(data);
-    let _ = Model::parse(data);
-    let _ = Document::parse(data);
+    let limits = fuzz_limits();
+    let _ = inspect_with(data, &limits);
+    let _ = verify_with(data, &limits);
+    let _ = repack_with(data, &limits);
+    let _ = Model::parse_with(data, &limits);
+    let _ = Document::parse_with(data, &limits);
 
     let _ = skpwright::unstable::header_info(data);
     let _ = skpwright::unstable::is_8bit_form(data);
-    let _ = skpwright::unstable::inventory(data);
-    let _ = skpwright::unstable::records(data);
-    let _ = StreamDocument::open(data);
-    if let Ok(mut doc) = ArchiveDocument::open(data) {
+    let _ = skpwright::unstable::inventory_with(data, &limits);
+    let _ = skpwright::unstable::records_with(data, &limits);
+    let _ = StreamDocument::open_with(data, &limits);
+    if let Ok(mut doc) = ArchiveDocument::open_with(data, &limits) {
         let _ = doc.write();
         let _ = doc.notes();
         if let Ok(tree) = doc.tree() {
@@ -214,11 +221,16 @@ pub fn parse(input: &[u8]) {
 
 // -------------------------------------------------------------- roundtrip
 
+/// Sixteen times [`fuzz_limits`], to read back what a body wrote.
+fn reread_limits() -> ReadOptions {
+    ReadOptions::new().work(16 << 24).memory(16 * (256 << 20))
+}
+
 /// Parse, write at the model's own release and at the latest, and parse
 /// each result.
 pub fn roundtrip(input: &[u8]) {
     let data = framed(input);
-    let Ok(model) = Model::parse(&data) else {
+    let Ok(model) = Model::parse_with(&data, &fuzz_limits()) else {
         return;
     };
     let own = model.release();
@@ -228,7 +240,7 @@ pub fn roundtrip(input: &[u8]) {
         let Ok(written) = model.to_bytes(&WriteOptions::new().release(release)) else {
             continue;
         };
-        if let Err(e) = Model::parse(&written.bytes) {
+        if let Err(e) = Model::parse_with(&written.bytes, &reread_limits()) {
             assert!(
                 e.kind() == ErrorKind::Limit,
                 "written for {release}, not read back: {e}"
@@ -246,10 +258,10 @@ const PLACEMENTS: u64 = 10_000;
 pub fn use_model(input: &[u8]) {
     let data = framed(input);
     let data: &[u8] = &data;
-    if let Ok(model) = Model::parse(data) {
+    if let Ok(model) = Model::parse_with(data, &fuzz_limits()) {
         read_side(&model);
     }
-    if let Ok(mut doc) = Document::parse(data) {
+    if let Ok(mut doc) = Document::parse_with(data, &fuzz_limits()) {
         let _ = doc.container();
         let _ = doc.version();
         let _ = doc.release();
@@ -1505,10 +1517,12 @@ fn ring(i: &mut Input) -> Vec<[f64; 3]> {
 fn seed(which: usize) -> Model {
     static PARSED: [OnceLock<Model>; SEEDS.len()] = [const { OnceLock::new() }; SEEDS.len()];
     let (Some(bytes), Some(parsed)) = (SEEDS.get(which), PARSED.get(which)) else {
-        return Model::new();
+        let mut empty = Model::new();
+        empty.set_limits(&fuzz_limits());
+        return empty;
     };
     parsed
-        .get_or_init(|| match Model::parse(bytes) {
+        .get_or_init(|| match Model::parse_with(bytes, &fuzz_limits()) {
             Ok(model) => model,
             Err(e) => panic!("seed {which} does not parse: {e}"),
         })
@@ -1539,7 +1553,7 @@ pub fn edit(input: &[u8]) {
     let _ = m.mesh_json();
     for release in [release, Release::LATEST] {
         if let Ok(written) = m.to_bytes(&WriteOptions::new().release(release)) {
-            if let Err(e) = Model::parse(&written.bytes) {
+            if let Err(e) = Model::parse_with(&written.bytes, &reread_limits()) {
                 assert!(
                     e.kind() == ErrorKind::Limit,
                     "written for {release}, not read back: {e}"

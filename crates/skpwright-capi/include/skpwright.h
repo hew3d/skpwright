@@ -98,7 +98,10 @@ const char *skpwright_model_json(skpwright_model *m);
 /* Concrete mesh as NUL-terminated UTF-8 JSON, owned by m (valid until
  * skpwright_free): per-run vertices (meters) / edges / faces (ordered rings),
  * plus the composed "scene" leaves (run index + row-major 4x4 world matrix
- * + inherited material slot) for world-space assembly. NULL if m is NULL. */
+ * + inherited material slot) for world-space assembly. NULL if m is NULL,
+ * and also when the mesh cannot be produced (a limit was reached): the error
+ * is then set, as skpwright_last_error reports, and nothing is kept, so a
+ * later call tries again. */
 const char *skpwright_mesh_json(skpwright_model *m);
 
 /* Write the model as a SketchUp 2027 .skp file, the latest release and the

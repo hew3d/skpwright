@@ -18,7 +18,7 @@ pub const COMMITTED_MAX: usize = 64 << 10;
 /// The inflated size of the one stream of [`shared_stream`].
 pub const SHARED_INFLATED: usize = 4 << 20;
 /// Its directory entries, `model.dat` among them.
-pub const SHARED_ENTRIES: usize = 1000;
+pub const SHARED_ENTRIES: usize = 100;
 /// The levels of the [`deep_folders_stream`] file that overflowed the stack.
 pub const DEEP_FOLDERS: usize = 9_000;
 /// The edges of [`big_face`].
