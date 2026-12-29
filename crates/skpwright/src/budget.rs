@@ -52,10 +52,27 @@ pub struct ReadOptions {
 }
 
 impl ReadOptions {
-    /// The work limit of [`new`](Self::new), in units.
-    pub const DEFAULT_WORK: u64 = u64::MAX / 2;
-    /// The memory limit of [`new`](Self::new), in bytes.
-    pub const DEFAULT_MEMORY: u64 = u64::MAX / 2;
+    /// The work limit of [`new`](Self::new), in units: 2^34. The largest
+    /// value measured on a real file is 1.16e9.
+    pub const DEFAULT_WORK: u64 = 1 << 34;
+    /// The memory limit of [`new`](Self::new), in bytes: 2^36 (64 GiB),
+    /// and 8 GiB on a 32-bit target, `wasm32` included. The largest value
+    /// measured on a real file is 7.25e9.
+    ///
+    /// The default bounds a read; it does not protect a machine with less
+    /// memory than the limit. A service that takes untrusted files sets
+    /// its own through [`ReadOptions`].
+    #[cfg(not(target_pointer_width = "32"))]
+    pub const DEFAULT_MEMORY: u64 = 1 << 36;
+    /// The memory limit of [`new`](Self::new), in bytes: 2^36 (64 GiB),
+    /// and 8 GiB on a 32-bit target, `wasm32` included. The largest value
+    /// measured on a real file is 7.25e9.
+    ///
+    /// The default bounds a read; it does not protect a machine with less
+    /// memory than the limit. A service that takes untrusted files sets
+    /// its own through [`ReadOptions`].
+    #[cfg(target_pointer_width = "32")]
+    pub const DEFAULT_MEMORY: u64 = 8 << 30;
 
     /// The default limits.
     pub fn new() -> ReadOptions {
@@ -140,6 +157,7 @@ impl Counter {
 }
 
 /// The most bytes one write makes by repeating what the model holds once.
+/// The largest value measured on a real file is 635,891.
 pub(crate) const DEFAULT_REPEATED: u64 = 256 << 20;
 
 /// The bytes a write has made by repeating what the model holds once: a

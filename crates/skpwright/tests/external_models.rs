@@ -23,6 +23,11 @@
 //!   else, whose SHA-256 is listed `in-part` in
 //!   `tests/census_exceptions.txt`.
 //!
+//! Every file that reads is also measured with `unstable::costs`: the work
+//! and memory of its read, the work of `validate`, and the work and memory
+//! of `mesh_json`. Each must be at most a quarter of the matching default
+//! of `ReadOptions`, and the run prints the largest of each.
+//!
 //! It fails on a panic, a file that takes over 120 seconds, a file whose
 //! `verify` passes and that misses any condition above, a refused file
 //! that is not on the exceptions list, a listed file whose `verify`
@@ -51,7 +56,8 @@ use std::time::Duration;
 
 use common::sha256;
 use skpwright::unstable::raw::RawModel as Model;
-use skpwright::{Container, Diagnostic};
+use skpwright::unstable::{costs, Costs};
+use skpwright::{Container, Diagnostic, ReadOptions};
 
 /// Files read, below which the directory is taken to be the wrong one.
 const MINIMUM_READ: usize = 20;
@@ -203,43 +209,85 @@ fn complaint(outcome: &Outcome, listed: bool, in_part: bool) -> Option<String> {
     }
 }
 
-/// The outcome of `data`, read on a thread of its own. A read that
-/// overruns is left running and counts as a failure.
-fn examine(data: Vec<u8>) -> Outcome {
+/// The names of the five costs, in the order of [`five`].
+const COSTS: [&str; 5] = [
+    "read work",
+    "read memory",
+    "validate work",
+    "mesh work",
+    "mesh memory",
+];
+
+fn five(c: &Costs) -> [u64; 5] {
+    [c.read.0, c.read.1, c.validate, c.mesh.0, c.mesh.1]
+}
+
+/// The most each cost may be: a quarter of the default it is held to.
+fn quarters() -> [u64; 5] {
+    let work = ReadOptions::DEFAULT_WORK / 4;
+    let memory = ReadOptions::DEFAULT_MEMORY / 4;
+    [work, memory, work, work, memory]
+}
+
+/// The costs of a file that read, `None` for any other.
+type Measured = Option<Result<[u64; 5], String>>;
+
+fn measure(data: &[u8], outcome: &Outcome) -> Measured {
+    match outcome {
+        Outcome::ReadStream | Outcome::ReadArchive | Outcome::InPart(_) => {
+            Some(costs(data).map(|c| five(&c)).map_err(|e| e.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// The outcome of `data` and its costs, read on a thread of its own. A read
+/// that overruns is left running and counts as a failure.
+fn examine(data: Vec<u8>) -> (Outcome, Measured) {
     let (send, receive) = mpsc::channel();
     let spawned = std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| classify(&facts(&data))))
-                .unwrap_or_else(|panic| {
-                    let message = panic
-                        .downcast_ref::<String>()
-                        .map(String::as_str)
-                        .or_else(|| panic.downcast_ref::<&str>().copied())
-                        .unwrap_or("no message");
-                    Outcome::Failure(format!("panic: {message}"))
-                });
+            let examined = catch_unwind(AssertUnwindSafe(|| {
+                let outcome = classify(&facts(&data));
+                let measured = measure(&data, &outcome);
+                (outcome, measured)
+            }))
+            .unwrap_or_else(|panic| {
+                let message = panic
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.downcast_ref::<&str>().copied())
+                    .unwrap_or("no message");
+                (Outcome::Failure(format!("panic: {message}")), None)
+            });
             // The receiver is gone when the read overran.
-            let _ = send.send(outcome);
+            let _ = send.send(examined);
         });
     if let Err(e) = spawned {
-        return Outcome::Failure(format!("no thread to read on: {e}"));
+        return (Outcome::Failure(format!("no thread to read on: {e}")), None);
     }
     receive.recv_timeout(TIME_LIMIT).unwrap_or_else(|e| {
-        Outcome::Failure(format!("no result within {} s: {e}", TIME_LIMIT.as_secs()))
+        let m = format!("no result within {} s: {e}", TIME_LIMIT.as_secs());
+        (Outcome::Failure(m), None)
     })
 }
 
 /// One walked file: skipped for size, or its hash and outcome.
 enum Examined {
     Skipped,
-    Done { hash: String, outcome: Outcome },
+    Done {
+        hash: String,
+        outcome: Outcome,
+        measured: Measured,
+    },
 }
 
 fn read_one(path: &Path, large: bool) -> Examined {
     let unread = |e: std::io::Error| Examined::Done {
         hash: "-".to_string(),
         outcome: Outcome::Failure(format!("not read from disk: {e}")),
+        measured: None,
     };
     match std::fs::metadata(path) {
         Ok(m) if m.len() > SIZE_LIMIT && !large => return Examined::Skipped,
@@ -247,10 +295,15 @@ fn read_one(path: &Path, large: bool) -> Examined {
         Err(e) => return unread(e),
     }
     match std::fs::read(path) {
-        Ok(data) => Examined::Done {
-            hash: sha256(&data),
-            outcome: examine(data),
-        },
+        Ok(data) => {
+            let hash = sha256(&data);
+            let (outcome, measured) = examine(data);
+            Examined::Done {
+                hash,
+                outcome,
+                measured,
+            }
+        }
         Err(e) => unread(e),
     }
 }
@@ -349,8 +402,14 @@ fn every_external_model_reads_or_is_refused_as_expected() {
     let (mut skipped, mut not_sketchup, mut refused, mut refused_listed) = (0, 0, 0, 0);
     let (mut stream, mut archive, mut in_part) = (0, 0, 0);
     let mut failures: Vec<String> = unlisted;
+    let mut largest = [0u64; 5];
     for (i, examined) in &results {
-        let Examined::Done { hash, outcome } = examined else {
+        let Examined::Done {
+            hash,
+            outcome,
+            measured,
+        } = examined
+        else {
             skipped += 1;
             continue;
         };
@@ -373,6 +432,27 @@ fn every_external_model_reads_or_is_refused_as_expected() {
         if let Some(message) = complaint(outcome, on_list, partial.contains(hash)) {
             failures.push(format!("{hash}  {}: {message}", files[*i].display()));
         }
+        match measured {
+            Some(Ok(used)) => {
+                for ((name, most), (&n, limit)) in COSTS
+                    .iter()
+                    .zip(&mut largest)
+                    .zip(used.iter().zip(quarters()))
+                {
+                    *most = n.max(*most);
+                    if n > limit {
+                        failures.push(format!(
+                            "{hash}  {}: {name} of {n} is over {limit}",
+                            files[*i].display()
+                        ));
+                    }
+                }
+            }
+            Some(Err(e)) => {
+                failures.push(format!("{hash}  {}: costs: {e}", files[*i].display()));
+            }
+            None => {}
+        }
     }
 
     let read = stream + archive;
@@ -391,6 +471,9 @@ fn every_external_model_reads_or_is_refused_as_expected() {
     println!("  stream                 {stream}");
     println!("  archive                {archive}");
     println!("  in part, listed        {in_part}");
+    for ((name, most), limit) in COSTS.iter().zip(largest).zip(quarters()) {
+        println!("largest {name:<17}{most} (at most {limit})");
+    }
     println!("failures                 {}", failures.len());
     for f in &failures {
         println!("{f}");
@@ -509,7 +592,7 @@ fn only_an_unlisted_skip_fails_a_read() {
 #[test]
 fn other_bytes_are_not_sketchup() {
     for data in [b"not a model".to_vec(), Vec::new()] {
-        assert_eq!(examine(data), Outcome::NotSketchUp);
+        assert_eq!(examine(data).0, Outcome::NotSketchUp);
     }
 }
 
@@ -523,7 +606,7 @@ fn a_file_with_the_header_and_no_container_is_refused() {
     for data in [utf16, narrow] {
         assert!(has_header(&data));
         assert!(!has_header(&data[..data.len() - 1]));
-        let outcome = examine(data);
+        let outcome = examine(data).0;
         assert!(matches!(outcome, Outcome::Refused(_)), "{outcome:?}");
         assert!(complaint(&outcome, false, false).is_some());
         assert!(complaint(&outcome, true, false).is_none());
