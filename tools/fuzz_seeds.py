@@ -4,11 +4,14 @@
 fuzz/corpus/{parse,roundtrip,use}/ get every .skp under corpus/ and probes/
 smaller than 300 KB behind framing byte 0, and the model.dat of each such
 archive file behind framing byte 1. Behind framing byte 2 and an entry
-index they get the other entries of the template, and the entries of the
-same kind in the other archive files. A seed longer than the targets'
+index they get the other entries of the template, the hatch pattern and
+environment entries of two further templates, and the entries of the same
+kinds in the other archive files. A seed longer than the targets'
 -max_len is left out. The generated files of GENERATED go to `parse` alone.
-The `edit` target's input is not a file, so it gets
-no seed.
+The `edit` target's input is not a file but a list
+of calls, so it gets files of random bytes. The run also needs
+-len_control=0: without the flag, an eleven-minute run left 292 of the 302
+editing functions unreached.
 
 fuzz/corpus/json/ gets what `skpwright json` prints for each seed file and
 each generated file, and the same with the packed values of the carried
@@ -31,6 +34,7 @@ import subprocess
 import zipfile
 import zlib
 from pathlib import Path
+from random import Random
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = ("parse", "roundtrip", "use")
@@ -38,6 +42,13 @@ MAX_SEED = 300_000
 MAX_LEN = 400_000  # the targets' -max_len
 # The file the framing bytes 1 and 2 wrap into, as in the shared module.
 TEMPLATE = ROOT / "corpus" / "2027" / "n-style-edge-colour-restored.skp"
+# Where framing byte 2 finds the hatch pattern and environment entries, as
+# EXTRA and EXTRA_TEMPLATES in the shared module.
+EXTRA = 0xE0
+EXTRA_TEMPLATES = (
+    (ROOT / "corpus" / "2027" / "i-hatch-texture.skp", "hatchpatterns/"),
+    (ROOT / "corpus" / "2027" / "g-env.skp", "environments/"),
+)
 # Files of crates/skpwright/tests/data/hostile/ whose records name one another
 # in a way no file of the corpus does.
 GENERATED = ("gen-deep-folders-*-2020.bin", "gen-shared-*-2017.bin")
@@ -169,7 +180,18 @@ def json_seeds(files):
     print(f"{count} seeds for json")
 
 
+def edit_seeds():
+    """600 files of 50 to 3000 bytes, the same on every run."""
+    directory = ROOT / "fuzz" / "corpus" / "edit"
+    directory.mkdir(parents=True, exist_ok=True)
+    random = Random(0)
+    for index in range(600):
+        seed = random.randbytes(random.randint(50, 3000))
+        (directory / f"random-{index:03}").write_bytes(seed)
+
+
 def main():
+    edit_seeds()
     dirs = [ROOT / "fuzz" / "corpus" / target for target in TARGETS]
     for directory in dirs:
         directory.mkdir(parents=True, exist_ok=True)
@@ -182,6 +204,14 @@ def main():
     ]
     first_of_kind = {}
     for index, (name, _) in enumerate(template):
+        first_of_kind.setdefault(kind(name), index)
+    extras = [
+        (name, content)
+        for path, prefix in EXTRA_TEMPLATES
+        for name, content in entries(path.read_bytes())
+        if name.startswith(prefix)
+    ]
+    for index, (name, _) in enumerate(extras, EXTRA):
         first_of_kind.setdefault(kind(name), index)
     seen = set()
 
@@ -200,6 +230,8 @@ def main():
         return write(f"entry-{index}-{digest}", bytes([2, index]) + content)
 
     for index, (_, content) in enumerate(template):
+        count += entry_seed(index, content)
+    for index, (_, content) in enumerate(extras, EXTRA):
         count += entry_seed(index, content)
     files = sorted((ROOT / "corpus").rglob("*.skp")) + sorted(
         (ROOT / "probes").rglob("*.skp")

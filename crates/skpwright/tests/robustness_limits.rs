@@ -172,30 +172,6 @@ mod archive_shared {
         });
     }
 
-    #[test]
-    fn a_stream_shared_by_many_entries_passes_the_memory_limit() {
-        small(|| {
-            let d = gen::shared_stream();
-            let e = skpwright::Document::parse_with(&d, &memory_only())
-                .map(drop)
-                .expect_err("over the memory limit");
-            assert_eq!(e.kind(), ErrorKind::Limit);
-            assert!(e.to_string().contains("memory limit"), "{e}");
-        });
-    }
-
-    #[test]
-    fn a_stream_shared_by_many_entries_passes_the_work_limit_first() {
-        small(|| {
-            let d = gen::shared_stream();
-            let e = skpwright::Document::parse_with(&d, &fuzz())
-                .map(drop)
-                .expect_err("over the work limit");
-            assert_eq!(e.kind(), ErrorKind::Limit);
-            assert!(e.to_string().contains("work limit"), "{e}");
-        });
-    }
-
     /// Any number of instances can name one definition, and each holds its
     /// name.
     #[test]
@@ -692,7 +668,7 @@ mod matrix {
 }
 
 mod expansion {
-    use skpwright::{ErrorKind, FindingKind, Model, Release};
+    use skpwright::{FindingKind, Model, Release};
 
     use super::gen;
     use super::support::*;
@@ -765,19 +741,6 @@ mod expansion {
     }
 
     #[test]
-    fn a_fan_out_passes_the_limit_within_two_seconds() {
-        small(|| {
-            for release in [Release::R2017, Release::R2027] {
-                let m = Model::parse_with(&gen::fan_out(release), &fuzz()).expect("reads");
-                let start = std::time::Instant::now();
-                let e = m.mesh_json().expect_err("ten to the eleventh placements");
-                assert_eq!(e.kind(), ErrorKind::Limit);
-                assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
-            }
-        });
-    }
-
-    #[test]
     fn deep_groups_have_a_mesh() {
         small(|| {
             for release in [Release::R2017, Release::R2027] {
@@ -828,33 +791,6 @@ mod unchecked {
             }
             skpwright::Document::from_model(&m, &WriteOptions::new().unchecked())
                 .expect("written without the check");
-        });
-    }
-
-    #[test]
-    fn a_big_face_is_left_unchecked_and_not_written() {
-        let d = gen::big_face();
-        small(|| {
-            match Model::parse_with(&d, &fuzz()) {
-                Ok(_) => {}
-                Err(e) => assert_eq!(e.kind(), ErrorKind::Limit, "{e}"),
-            }
-            let mut m = Model::parse_with(&d, &unlimited()).expect("reads");
-            m.set_limits(&fuzz());
-            let stopped = |m: &Model| {
-                m.validate()
-                    .iter()
-                    .any(|f| f.kind == FindingKind::Unchecked)
-            };
-            let start = std::time::Instant::now();
-            assert!(stopped(&m));
-            assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
-            let e = m.to_bytes(&WriteOptions::new()).expect_err("unchecked");
-            assert_eq!(e.kind(), ErrorKind::Limit);
-            m.to_bytes(&WriteOptions::new().unchecked())
-                .expect("written without the check");
-            m.set_limits(&unlimited());
-            assert!(!stopped(&m));
         });
     }
 

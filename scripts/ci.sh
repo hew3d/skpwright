@@ -31,6 +31,9 @@ step "clippy (mutation)" cargo clippy --workspace --all-targets --features skpwr
 # `unstable` feature on, which breaks its compile_fail doctests. It runs on its
 # own below, where only the stable tier is built.
 step "test" cargo test --workspace --release --exclude skpwright-api-tests
+# The hostile inputs again, with the overflow checks and debug assertions that
+# `release` leaves out ([profile.checked] in Cargo.toml).
+step "test (checked)" cargo test -p skpwright --features unstable --profile checked --test robustness --test deep_nesting
 step "test (mutation)" cargo test --release -p skpwright --features mutation --test mutation --test mutation_builds
 # The release rules are tested only in a release build, where their module is
 # compiled. The workspace test above runs the other 62 of them; this step adds

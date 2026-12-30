@@ -1,0 +1,61 @@
+# Keeps fuzzing the five targets of fuzz/ (fuzz/README.md), 30 minutes each, once
+# a day and on a manual dispatch. It is not part of scripts/ci.sh, which runs on
+# the toolchain pinned in rust-toolchain.toml. A schedule runs from the default
+# branch only.
+#
+# A failed job is a find or a broken build. The find, or the running-* file that
+# a stack overflow leaves, is in the job's artifact.
+
+name: fuzz
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The pins of fuzz/README.md. Cargo is called with +NIGHTLY, which overrides
+  # rust-toolchain.toml.
+  NIGHTLY: nightly-2026-12-23
+  CARGO_FUZZ_VERSION: 0.13.2
+
+jobs:
+  fuzz:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [parse, roundtrip, use, edit, json]
+    runs-on: ubuntu-latest
+    # The run is 30 minutes. The rest is for the install, the build and the
+    # first pass over the corpus, which -max_total_time does not cut short.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$NIGHTLY" --profile minimal -c llvm-tools-preview
+      - run: cargo "+$NIGHTLY" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked
+      # A cache is never rewritten, so each run saves under its own key and
+      # restores the newest one of its target. A failed run saves no corpus.
+      - uses: actions/cache@v4
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      # The seeds of json are what the CLI prints for the seed files.
+      - if: matrix.target == 'json'
+        run: cargo build --release -p skpwright-cli
+      - run: python3 tools/fuzz_seeds.py
+      - run: >
+          cargo "+$NIGHTLY" fuzz run --sanitizer none "${{ matrix.target }}" --
+          -max_len=400000 -timeout=25 -rss_limit_mb=1024 -dict=fuzz/skp.dict
+          -max_total_time=1800
+          ${{ matrix.target == 'edit' && '-len_control=0' || '' }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore

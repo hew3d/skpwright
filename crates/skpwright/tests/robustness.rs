@@ -35,6 +35,70 @@ impl Rng {
     }
 }
 
+/// Each find kept under `tests/data/hostile/`, named `<target>-<hex>.bin`,
+/// runs through the body of its target. The `gen-*` files there are generated
+/// inputs, not finds.
+#[cfg(feature = "unstable")]
+#[test]
+fn finds_replay() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/hostile");
+    for entry in std::fs::read_dir(dir).expect("the directory") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().expect("a name").to_string_lossy();
+        if name.starts_with("gen-") || !name.ends_with(".bin") {
+            continue;
+        }
+        let body: fn(&[u8]) = match name.split_once('-').map(|(target, _)| target) {
+            Some("parse") => hostile::parse,
+            Some("roundtrip") => hostile::roundtrip,
+            Some("use") => hostile::use_model,
+            Some("edit") => hostile::edit,
+            _ => panic!("{name}: not named <target>-<hex>.bin"),
+        };
+        println!("replaying {name}");
+        hostile::on_small_stack(&std::fs::read(&path).expect("the find"), body);
+    }
+}
+
+/// Framing byte 2 reaches the readers of the hatch pattern and environment
+/// XML: an entry replaced by other XML changes what is read.
+#[cfg(feature = "unstable")]
+#[test]
+fn framing_reaches_hatch_and_environment_xml() {
+    let read = |which: u8, content: &[u8]| {
+        let mut input = vec![2, which];
+        input.extend(content);
+        let file = hostile::framed(&input).into_owned();
+        let model = skpwright::Model::parse(&file).expect("the template reads");
+        (model.to_json(), format!("{:?}", model.diagnostics()))
+    };
+    // The XML entries: the hatch pattern's and the environment's.
+    for which in [hostile::EXTRA + 1, hostile::EXTRA + 4] {
+        let empty = read(which, b"");
+        let other = read(which, b"<unrelated/>");
+        let doc = skpwright::unstable::ArchiveDocument::open(&hostile::framed(&[2, which]))
+            .expect("opens");
+        let name = doc
+            .entry_names()
+            .into_iter()
+            .find(|n| n.ends_with(".xml") && doc.entry(n).is_some_and(|c| c.is_empty()))
+            .expect("the entry chosen is an XML entry")
+            .to_string();
+        assert!(
+            name.starts_with("hatchpatterns/") || name.starts_with("environments/"),
+            "{name}"
+        );
+        let file: &[u8] = if name.starts_with("hatchpatterns/") {
+            include_bytes!("../../../corpus/2027/i-hatch-texture.skp")
+        } else {
+            include_bytes!("../../../corpus/2027/g-env.skp")
+        };
+        let doc = skpwright::unstable::ArchiveDocument::open(file).expect("opens");
+        let own = read(which, doc.entry(&name).expect("the entry"));
+        assert!(own != empty && own != other, "{name} is not read");
+    }
+}
+
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
 }

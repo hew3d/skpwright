@@ -18,8 +18,10 @@
 //! - 0: the rest is the file;
 //! - 1: the rest is `model.dat` in an archive beside the other entries of a
 //!   template file;
-//! - 2: the next byte chooses another entry of the template, and the rest
-//!   replaces its content;
+//! - 2: the next byte chooses an entry of a template, and the rest replaces
+//!   its content. Below [`EXTRA`] it counts the entries of the first
+//!   template but `model.dat`; from [`EXTRA`] on, the hatch pattern and
+//!   environment entries of two further templates;
 //! - anything else is read as 0.
 //!
 //! Wrapping is needed because a mutated archive almost always fails its
@@ -31,6 +33,7 @@
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+use skpwright::unstable::undecoded::Ledger;
 use skpwright::unstable::{ArchiveDocument, StreamDocument};
 use skpwright::*;
 
@@ -73,6 +76,23 @@ pub fn fuzz_one(artifacts: &str, data: &[u8], body: fn(&[u8])) {
 
 const TEMPLATE: &[u8] = include_bytes!("../../../../corpus/2027/n-style-edge-colour-restored.skp");
 
+/// The templates whose entries under the prefix framing byte 2 offers from
+/// [`EXTRA`] on: no committed file holds both a hatch pattern and an
+/// environment.
+const EXTRA_TEMPLATES: [(&[u8], &str); 2] = [
+    (
+        include_bytes!("../../../../corpus/2027/i-hatch-texture.skp"),
+        "hatchpatterns/",
+    ),
+    (
+        include_bytes!("../../../../corpus/2027/g-env.skp"),
+        "environments/",
+    ),
+];
+
+/// The first byte 2 value that names an entry of [`EXTRA_TEMPLATES`].
+pub const EXTRA: u8 = 0xE0;
+
 struct Template {
     /// Everything before the ZIP archive.
     header: Vec<u8>,
@@ -81,24 +101,45 @@ struct Template {
 
 fn template() -> &'static Template {
     static TEMPLATE_PARTS: OnceLock<Template> = OnceLock::new();
-    TEMPLATE_PARTS.get_or_init(|| {
-        let start = TEMPLATE
-            .windows(4)
-            .position(|w| w == b"PK\x03\x04")
-            .expect("the template is an archive");
-        let doc = ArchiveDocument::open(TEMPLATE).expect("the template opens");
-        let entries = doc
-            .entry_names()
-            .into_iter()
-            .map(|name| {
-                let content = doc.entry(name).expect("a listed entry");
-                (name.to_string(), content.to_vec())
-            })
-            .collect();
-        Template {
-            header: TEMPLATE[..start].to_vec(),
-            entries,
+    TEMPLATE_PARTS.get_or_init(|| open_template(TEMPLATE))
+}
+
+fn open_template(file: &[u8]) -> Template {
+    let start = file
+        .windows(4)
+        .position(|w| w == b"PK\x03\x04")
+        .expect("the template is an archive");
+    let doc = ArchiveDocument::open(file).expect("the template opens");
+    let entries = doc
+        .entry_names()
+        .into_iter()
+        .map(|name| {
+            let content = doc.entry(name).expect("a listed entry");
+            (name.to_string(), content.to_vec())
+        })
+        .collect();
+    Template {
+        header: file[..start].to_vec(),
+        entries,
+    }
+}
+
+/// The entries framing byte 2 offers from [`EXTRA`] on, each with its
+/// template, in the order of [`EXTRA_TEMPLATES`] and of each directory.
+fn extras() -> &'static [(Template, String)] {
+    static EXTRAS: OnceLock<Vec<(Template, String)>> = OnceLock::new();
+    EXTRAS.get_or_init(|| {
+        let mut out = Vec::new();
+        for (file, prefix) in EXTRA_TEMPLATES {
+            let names: Vec<String> = open_template(file)
+                .entries
+                .into_iter()
+                .map(|(name, _)| name)
+                .filter(|name| name.starts_with(prefix))
+                .collect();
+            out.extend(names.into_iter().map(|name| (open_template(file), name)));
         }
+        out
     })
 }
 
@@ -127,8 +168,7 @@ fn crc32(data: &[u8]) -> u32 {
 
 /// The template's header followed by a ZIP of stored entries: the
 /// template's, with the content of `replaced` swapped for `content`.
-fn wrap(replaced: &str, content: &[u8]) -> Vec<u8> {
-    let t = template();
+fn wrap(t: &Template, replaced: &str, content: &[u8]) -> Vec<u8> {
     let mut out = t.header.clone();
     let base = out.len();
     let mut directory = Vec::new();
@@ -178,18 +218,24 @@ pub fn framed(input: &[u8]) -> Cow<'_, [u8]> {
         return Cow::Borrowed(input);
     };
     match framing {
-        1 => Cow::Owned(wrap("model.dat", rest)),
+        1 => Cow::Owned(wrap(template(), "model.dat", rest)),
         2 => {
             let Some((&which, rest)) = rest.split_first() else {
                 return Cow::Borrowed(rest);
             };
+            if which >= EXTRA {
+                let extras = extras();
+                let (t, name) = &extras[usize::from(which - EXTRA) % extras.len()];
+                return Cow::Owned(wrap(t, name, rest));
+            }
             let others: Vec<&str> = template()
                 .entries
                 .iter()
                 .map(|(name, _)| name.as_str())
                 .filter(|&name| name != "model.dat")
                 .collect();
-            Cow::Owned(wrap(others[usize::from(which) % others.len()], rest))
+            let name = others[usize::from(which) % others.len()];
+            Cow::Owned(wrap(template(), name, rest))
         }
         _ => Cow::Borrowed(rest),
     }
@@ -206,8 +252,13 @@ pub fn parse(input: &[u8]) {
     let _ = inspect_with(data, &limits);
     let _ = verify_with(data, &limits);
     let _ = repack_with(data, &limits);
-    let _ = Model::parse_with(data, &limits);
+    let model = Model::parse_with(data, &limits);
     let _ = Document::parse_with(data, &limits);
+    // The ledger takes no limits and reads at the defaults, so it gets only
+    // what reads within the limits here.
+    if model.is_ok() {
+        let _ = Ledger::default().add("input", data);
+    }
 
     let _ = skpwright::unstable::header_info(data);
     let _ = skpwright::unstable::is_8bit_form(data);
@@ -1613,6 +1664,24 @@ fn pool_face(m: &Model, ids: &mut Ids, within: Entities, face: FaceId) {
     ids.edges.extend(edges.take(32));
 }
 
+/// Draw a quarter circle of two edges about the origin, and give the first.
+fn quarter_arc(m: &mut Model, ids: &mut Ids, within: Entities) -> Option<EdgeId> {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let chain = [
+        m.add_edge(within, [1.0, 0.0, 0.0], [h, h, 0.0]).ok()?,
+        m.add_edge(within, [h, h, 0.0], [0.0, 1.0, 0.0]).ok()?,
+    ];
+    ids.edges.extend(chain);
+    let mut arc = CurveArc::default();
+    arc.normal = [0.0, 0.0, 1.0];
+    arc.x_axis = [1.0, 0.0, 0.0];
+    arc.y_axis = [0.0, 1.0, 0.0];
+    arc.radius = 1.0;
+    arc.end_rad = std::f64::consts::FRAC_PI_2;
+    keep(&mut ids.curves, m.add_curve(within, &chain, Some(arc)));
+    Some(chain[0])
+}
+
 /// Keep what an add returned.
 fn keep<T>(pool: &mut Vec<T>, made: Result<T, Error>) {
     pool.extend(made.ok());
@@ -1714,8 +1783,14 @@ fn add(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> {
             keep(&mut ids.polylines, m.add_polyline(within, &points));
         }
         15 => {
-            if let Ok((definition, image)) = m.add_image(within, i.blob(), i.array(), i.transform())
-            {
+            // Half the time an image and a size that are accepted, so that
+            // the calls on a held image are reached.
+            let (blob, size) = if i.flag() {
+                (png(), [1.0, 1.0])
+            } else {
+                (i.blob(), i.array())
+            };
+            if let Ok((definition, image)) = m.add_image(within, blob, size, i.transform()) {
                 ids.definitions.push(definition);
                 ids.images.push(image);
             }
@@ -1729,7 +1804,14 @@ fn add(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> {
             keep(&mut ids.dimensions, m.add_dimension(within, from, to, data));
         }
         18 => {
-            let edge = i.pick(&ids.edges)?;
+            // Only an arc's edge is measured, and an arc made from the
+            // input's numbers seldom fits its edges: half the time one is
+            // drawn first.
+            let edge = if i.flag() {
+                quarter_arc(m, ids, within)?
+            } else {
+                i.pick(&ids.edges)?
+            };
             let data = ids.radial_data(i);
             keep(&mut ids.radials, m.add_radial_dimension(within, edge, data));
         }
@@ -1773,21 +1855,23 @@ fn change_drawn(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> {
     match i.byte() % 9 {
         0 => {
             let mut x = m.edge_mut(i.pick(&ids.edges)?)?;
-            match i.byte() % 4 {
+            match i.byte() % 5 {
                 0 => drop(x.set_soft(i.flag())),
                 1 => drop(x.set_smooth(i.flag())),
                 2 => drop(x.set_material(material)),
+                3 => drop(x.set_textures(i.list(3, face_texture))),
                 _ => drawn_set!(x, ids, i),
             }
         }
         1 => {
             let mut x = m.face_mut(i.pick(&ids.faces)?)?;
-            match i.byte() % 6 {
+            match i.byte() % 7 {
                 0 => drop(x.set_front_material(material)),
                 1 => drop(x.set_back_material(material)),
                 2 => drop(x.set_texture(i.opt(face_texture))),
                 3 => drop(x.reverse()),
                 4 => drop(x.recompute_normal()),
+                5 => drop(x.set_textures(i.list(3, face_texture))),
                 _ => drawn_set!(x, ids, i),
             }
         }
@@ -1846,9 +1930,17 @@ fn change_drawn(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> {
             }
         }
         7 => {
-            let mut x = m.image_mut(i.pick(&ids.images)?)?;
-            match i.byte() % 2 {
+            let id = i.pick(&ids.images)?;
+            if i.byte() % 4 == 0 {
+                drop(m.move_image(id, ids.within(i)));
+                return Some(());
+            }
+            let mut x = m.image_mut(id)?;
+            match i.byte() % 5 {
                 0 => drop(x.set_transform(i.transform())),
+                1 => drop(x.set_name(&i.text())),
+                2 => drop(x.set_material(material)),
+                3 => drop(x.set_locked(i.flag())),
                 _ => drawn_set!(x, ids, i),
             }
         }
@@ -1904,7 +1996,7 @@ fn change_annotation(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> 
         }
         2 => {
             let mut x = m.radial_dimension_mut(i.pick(&ids.radials)?)?;
-            match i.byte() % 9 {
+            match i.byte() % 10 {
                 0 => drop(x.set_diameter(i.flag())),
                 1 => drop(x.set_leader(i.array())),
                 2 => drop(x.set_aligned(i.flag())),
@@ -1913,6 +2005,7 @@ fn change_annotation(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> 
                 5 => drop(x.set_text_override(&i.text())),
                 6 => drop(x.set_edge(i.pick(&ids.edges)?)),
                 7 => drop(x.set_material(material)),
+                8 => drop(x.set_layer(i.pick(&ids.layers)?)),
                 _ => drawn_set!(x, ids, i),
             }
         }
@@ -2053,7 +2146,7 @@ fn change_scene(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> {
     let id = i.pick(&ids.scenes)?;
     let entities: Vec<EntityId> = i.list(4, |i| ids.entity(i)).into_iter().flatten().collect();
     let mut x = m.scene_mut(id)?;
-    match i.byte() % 19 {
+    match i.byte() % 20 {
         0 => drop(x.set_name(&i.text())),
         1 => drop(x.set_description(&i.text())),
         2 => drop(x.set_saved(SceneProperties(u32::from_le_bytes(i.bytes())))),
@@ -2098,13 +2191,14 @@ fn change_scene(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> {
         15 => drop(x.set_match_photo(i.opt(match_photo))),
         16 => drop(x.set_display_name(i.opt(Input::text).as_deref())),
         17 => drop(x.set_transition_s(i.opt(Input::f64))),
+        18 => drop(x.set_stream_flags(i.u32() << 7)),
         _ => drop(x.set_delay_s(i.opt(Input::f64))),
     }
     Some(())
 }
 
 fn change_model(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> {
-    match i.byte() % 23 {
+    match i.byte() % 25 {
         0 => drop(m.set_camera(i.opt(camera))),
         1 => drop(m.set_axes(i.opt(axes))),
         2 => drop(m.set_rendering(i.opt(rendering))),
@@ -2157,6 +2251,25 @@ fn change_model(m: &mut Model, ids: &mut Ids, i: &mut Input) -> Option<()> {
             let within = ids.within(i);
             let plane = i.pick(&ids.sections).filter(|_| i.flag());
             drop(m.set_active_section_plane(within, plane));
+        }
+        22 => m.set_style_modified(i.flag()),
+        23 => {
+            let within = ids.within(i);
+            // Two edges of the container are a pair it can hold; two ids
+            // from the pools are mostly refused.
+            let (a, b) = if i.flag() {
+                let edges: Vec<EdgeId> = m.edges(within).take(64).collect();
+                if edges.len() < 2 {
+                    return None;
+                }
+                let first = i.below(edges.len());
+                let second = (first + 1 + i.below(edges.len() - 1)) % edges.len();
+                (EntityId::from(edges[first]), EntityId::from(edges[second]))
+            } else {
+                (ids.entity(i)?, ids.entity(i)?)
+            };
+            drop(m.add_relationship(within, a, b));
+            drop(m.relationships(within));
         }
         _ => {
             m.make_persistent_ids_unique();

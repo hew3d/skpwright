@@ -15,7 +15,7 @@ use skpwright::{
 };
 
 use crate::generate as gen;
-use crate::hostile::STACK;
+use crate::hostile::{fuzz_limits, STACK};
 
 /// Run `f` on a thread of [`STACK`] bytes.
 fn small(f: impl FnOnce() + Send) {
@@ -28,6 +28,17 @@ fn small(f: impl FnOnce() + Send) {
             std::panic::resume_unwind(panic);
         }
     });
+}
+
+/// No limit at all.
+fn unlimited() -> ReadOptions {
+    ReadOptions::new().work(u64::MAX).memory(u64::MAX)
+}
+
+/// The memory limit of [`fuzz_limits`] with the work left open, for a case
+/// that the work limit would stop first.
+fn memory_only() -> ReadOptions {
+    ReadOptions::new().work(u64::MAX).memory(256 << 20)
 }
 
 fn parse(bytes: &[u8]) -> Model {
@@ -401,12 +412,15 @@ fn deep_material_elements_at_and_past_the_cap() {
 fn edit_many_ends_in_ten_seconds() {
     const N: usize = 50_000;
     small(|| {
+        // Six seconds with the checks of a checked build on a loaded
+        // machine, so those builds get a wider bound.
+        let seconds = if cfg!(debug_assertions) { 60 } else { 10 };
         let start = std::time::Instant::now();
         let mut m = Model::new();
         let in_time = |what: &str, k: usize| {
             assert!(
-                start.elapsed().as_secs() < 10,
-                "ten seconds passed at {what} {k}"
+                start.elapsed().as_secs() < seconds,
+                "{seconds} seconds passed at {what} {k}"
             );
         };
         for k in 0..N {
@@ -427,5 +441,69 @@ fn edit_many_ends_in_ten_seconds() {
             m.add_scene(&format!("S{k}")).expect("a scene");
             in_time("scene", k);
         }
+    });
+}
+
+#[test]
+fn a_stream_shared_by_many_entries_passes_the_memory_limit() {
+    small(|| {
+        let d = gen::shared_stream();
+        let e = skpwright::Document::parse_with(&d, &memory_only())
+            .map(drop)
+            .expect_err("over the memory limit");
+        assert_eq!(e.kind(), ErrorKind::Limit);
+        assert!(e.to_string().contains("memory limit"), "{e}");
+    });
+}
+
+#[test]
+fn a_stream_shared_by_many_entries_passes_the_work_limit_first() {
+    small(|| {
+        let d = gen::shared_stream();
+        let e = skpwright::Document::parse_with(&d, &fuzz_limits())
+            .map(drop)
+            .expect_err("over the work limit");
+        assert_eq!(e.kind(), ErrorKind::Limit);
+        assert!(e.to_string().contains("work limit"), "{e}");
+    });
+}
+
+#[test]
+fn a_fan_out_passes_the_limit_within_two_seconds() {
+    small(|| {
+        for release in [Release::R2017, Release::R2027] {
+            let m = Model::parse_with(&gen::fan_out(release), &fuzz_limits()).expect("reads");
+            let start = std::time::Instant::now();
+            let e = m.mesh_json().expect_err("ten to the eleventh placements");
+            assert_eq!(e.kind(), ErrorKind::Limit);
+            assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+        }
+    });
+}
+
+#[test]
+fn a_big_face_is_left_unchecked_and_not_written() {
+    let d = gen::big_face();
+    small(|| {
+        match Model::parse_with(&d, &fuzz_limits()) {
+            Ok(_) => {}
+            Err(e) => assert_eq!(e.kind(), ErrorKind::Limit, "{e}"),
+        }
+        let mut m = Model::parse_with(&d, &unlimited()).expect("reads");
+        m.set_limits(&fuzz_limits());
+        let stopped = |m: &Model| {
+            m.validate()
+                .iter()
+                .any(|f| f.kind == FindingKind::Unchecked)
+        };
+        let start = std::time::Instant::now();
+        assert!(stopped(&m));
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+        let e = m.to_bytes(&WriteOptions::new()).expect_err("unchecked");
+        assert_eq!(e.kind(), ErrorKind::Limit);
+        m.to_bytes(&WriteOptions::new().unchecked())
+            .expect("written without the check");
+        m.set_limits(&unlimited());
+        assert!(!stopped(&m));
     });
 }

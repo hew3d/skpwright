@@ -42,6 +42,10 @@ cargo +nightly-2026-12-23 fuzz run --sanitizer none parse -- \
     -max_total_time=600
 ```
 
+`edit` reads its input as a list of calls, and also takes `-len_control=0`.
+Without it the fuzzer keeps to inputs of a few bytes: an eleven-minute run
+without the flag left 292 of the 302 editing functions unreached.
+
 A find is written to `fuzz/artifacts/<target>/`; reproduce it with
 `cargo +nightly-2026-12-23 fuzz run --sanitizer none <target> <artifact>`.
 
