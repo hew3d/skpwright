@@ -2381,3 +2381,29 @@ fn an_occlusion_map_in_a_file_of_2025() {
         "{notes:?}"
     );
 }
+
+/// `validate` and a checked write agree about a slot path that follows its
+/// renamed material, in both containers.
+#[test]
+fn a_renamed_material_with_a_slot_path_is_written_to_both_containers() {
+    let mut doc = Document::open(&bytes("g-pbr-full")).unwrap();
+    let entry = format!("{FULL}material.xml");
+    let xml = String::from_utf8(doc.entry(&entry).unwrap().to_vec()).unwrap();
+    let from = "path=\"./tex.png\"";
+    assert!(xml.contains(from));
+    let xml = xml.replace(from, &format!("path=\"{FULL}tex.png\""));
+    doc.set_entry(&entry, xml.into_bytes());
+    let mut m = skpwright::Model::parse(&doc.write().unwrap()).unwrap();
+    let ids: Vec<_> = m.materials().collect();
+    let id = ids
+        .into_iter()
+        .find(|id| m.material(*id).unwrap().name() == "PbrFull")
+        .unwrap();
+    m.material_mut(id).unwrap().set_name("renamed").unwrap();
+    assert_eq!(m.validate(), []);
+    for release in [skpwright::Release::R2017, skpwright::Release::R2027] {
+        if let Err(e) = m.to_bytes(&skpwright::WriteOptions::new().release(release)) {
+            panic!("{release:?}: {e}");
+        }
+    }
+}

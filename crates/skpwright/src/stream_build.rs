@@ -6087,7 +6087,14 @@ pub(crate) fn from_model_within(
     // it.
     let (model, cut) = model.within_nesting();
     let model = &*model;
-    crate::archive_build::validate(model)?;
+    // A slot path read from a file is checked where the material it followed
+    // is, as `validate` does. No slot is written here, so what the copy
+    // repeats is not counted against the write.
+    crate::archive_build::validate(&*crate::archive_build_features::follow_slot_paths(
+        model,
+        &carried,
+        &Repeats::new(),
+    )?)?;
     crate::repeats::charge_entities(model, &carried, false, repeats)?;
     let max_pid = model.max_pid();
     let mut fonts = model.fonts.clone();
