@@ -61,6 +61,7 @@ The functions of the first versions are unchanged:
   and valid until the next call that changes or frees the model;
   `skpwright_source` names the release the file
   came from.
+  `skpwright_mesh_json` returns `NULL` when the scene passes a limit.
 - **Write:** `skpwright_write_target` writes a file for a release named
   as text (`"8"`, `"2017"`, `"2024"`), `skpwright_write_release` takes
   the release as a number, and `skpwright_write_buffer` writes to

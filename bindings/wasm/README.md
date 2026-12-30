@@ -113,7 +113,7 @@ The calls of the first versions are unchanged.
 | `model.defaultTarget()` | `"2027"`, the default target, whatever the file |
 | `model.convert(target, env?)` | `{ bytes, notes, target }` |
 | `model.toJson()` | the model as a JSON document |
-| `model.meshJson()` | meshes and the composed scene as JSON text, in meters |
+| `model.meshJson()` | meshes and the composed scene as JSON text, in meters; throws when the scene passes a limit or the text is longer than the engine's longest string |
 | `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `undefined` when it has neither |
 | `model.free()` | release the model's memory now; every later call on it and on its entity objects throws. Without it the memory is released when the garbage collector finalizes the object, at a time it chooses |
 
@@ -164,6 +164,15 @@ Every failure throws a `SkpwrightError`, an `Error` with a `kind`:
 `open`, `Model.parse` and `Model.fromJson` take
 `{ work, memory }` as a last argument: limits on the work and the
 memory of a read. A read that passes one throws with kind `"limit"`.
+
+A read counts its work and its memory and stops at a limit, 8 GiB of
+memory in WebAssembly, so that no file can run without end. A read or a
+write past a limit throws an `Error` whose message names it.
+
+A file near the 4 GiB a WebAssembly instance can address can end the
+instance with a `WebAssembly.RuntimeError`. Make a new instance after
+one: the old one is not reliable. In Node, a 395 MB file converts and a
+465 MB file does not.
 
 ## Builds
 

@@ -116,7 +116,7 @@ The calls of the first versions are unchanged.
 | `model.convert(to)` | `(bytes, notes)` |
 | `model.save(path, to, *, force=False)` | write the file, return the notes |
 | `model.to_json()` | the model as a JSON document |
-| `model.mesh_json()` | meshes and the composed scene as JSON text, in meters |
+| `model.mesh_json()` | meshes and the composed scene as JSON text, in meters; raises `skpwright.Error` when the scene passes a limit |
 | `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `None` when it has neither |
 
 `source` is a path (`str` or `os.PathLike`) or the file's content as
@@ -162,7 +162,12 @@ the memory of a read. A read that passes one raises with kind
 | `ValueError` | `to` names no release; checked before anything is read or written |
 | `FileExistsError` | the destination exists and `force` is not set |
 | `OSError` and its subclasses | a file cannot be read or written (`FileNotFoundError`, `PermissionError`, …) |
-| `skpwright.Error` | the bytes are not a SketchUp file, or the library fails |
+| `skpwright.Error` | the bytes are not a SketchUp file, a read or a write passed a limit, or the library fails |
+
+A read counts its work and its memory and stops at a limit, so that no
+file can run without end. The package uses the library's defaults. They
+are sized so that no real file measured reaches them, not to protect a
+machine with little memory. The message names the limit.
 
 ## Threads
 

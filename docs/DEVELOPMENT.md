@@ -921,6 +921,46 @@ either way:
 The fix for a listed cell is a confirmed save under an admitted license
 that kills it, never a file the writer made. CI runs both matrices.
 
+## Hostile input
+
+The library promises that no file makes it panic, overflow a 1 MiB
+stack, or pass the limits of its read (`docs/SDK.md`, "Hostile input").
+Five things hold it to that.
+
+- **Lints.** The crate denies the operations that panic: `unwrap`,
+  `expect`, `panic!` and their kin, and on the read path indexing,
+  unchecked arithmetic and narrowing casts. `tools/panic_sites.py`, run by `scripts/ci.sh` on Linux, fails on two
+  kinds of site the lints do not see, in the code before a file's first
+  `#[cfg(test)]`: an assertion, and a map indexed as `name[&key]`.
+- **The budget.** Every read carries one `Budget` (`src/budget.rs`)
+  made from its `ReadOptions`. A reader charges work as it reads and
+  memory before it allocates, and a charge past a limit is
+  `ErrorKind::Limit`. A new loop over file data charges work; a new
+  allocation sized by file data charges memory first. A write charges
+  only the repeated-bytes counter (`src/repeats.rs`).
+- **The hostile files.** `crates/skpwright/tests/data/hostile/` holds
+  generated files, each built to reach one limit or cap, and the
+  committed fuzz finds. `tests/robustness.rs` runs them through the
+  library on 512 KiB threads, and each package runs them through its
+  own surface.
+- **The checked profile.** `[profile.checked]` is the release profile
+  with overflow checks and debug assertions. `scripts/ci.sh` runs
+  `robustness` and `deep_nesting` under it.
+- **The fuzz targets.** `fuzz/README.md` gives the five targets, how to
+  run one, how a find is recorded, and the campaign that precedes a
+  release.
+
+The default limits were set from a measurement of the corpus, the probe
+files and a collection of real files: no file is refused, and the
+nearest real file is 9.5 times under the memory limit and 14.8 times
+under the work limit. A change that adds a charge is measured again on
+the corpus; its largest read today takes 39,779,042 units of work and
+154,869,764 bytes.
+
+Read time is part of the check. A change to a reader's inner loop is
+timed against the commit before it on `theater-2017` and
+`theater-2026`, 25 alternated runs each, and holds within 10 percent.
+
 ## The bindings
 
 The JavaScript and Python packages are the crates `skpwright-wasm`

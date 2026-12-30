@@ -131,7 +131,8 @@ From C (or anything that speaks JSON):
 
 ```c
 skpwright_model *m = skpwright_open("model.skp");
-puts(skpwright_mesh_json(m));    /* meshes + composed scene */
+const char *mesh = skpwright_mesh_json(m);    /* meshes + composed scene */
+if (mesh) puts(mesh);                         /* NULL: skpwright_last_error() says why */
 skpwright_free(m);
 ```
 

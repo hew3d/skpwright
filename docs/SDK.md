@@ -248,6 +248,9 @@ Model-wide accessors:
 the file as read. For a model changed through the API, or built in
 code, it is the mesh of that model written as the latest release and
 read back.
+`mesh_json()` returns a `Result`: it fails with `ErrorKind::Limit` when
+the scene or its text passes the model's limits, and with the write's
+error when the model cannot be written.
 
 ### Geometry
 
@@ -655,7 +658,8 @@ The rules every `add_` call and setter follows:
 - **Limits** are reported, not published: a model with no free
   material or layer slot, or no free persistent id, returns
   `ErrorKind::Limit`. A call refused for want of ids may have used
-  some.
+  some. `add_section_plane` returns it when no section plane name is
+  left.
 - **Nothing is validated beyond what each call states.** `add_face`
   accepts a loop that is not planar or crosses itself. Welding is by
   exact equality of the three coordinates. `Model::validate` reports
@@ -1038,6 +1042,157 @@ one per owner, and it counts as a desync, as `Skipped` does.
 `Features::min_revision` covers the `Features` fields only; use
 `Model::min_revision` for section-plane hatch and the default section fill style.
 
+### Hostile input
+
+No file can make the library panic, overflow a stack of 1 MiB, or use
+work or memory past the limits of the read. A file that is cut, damaged
+or built to do harm gives a typed error or a model read in part. This
+holds for `detect_container`, `inspect`, `verify`, `repack`,
+`Model::parse`, `Model::read`, `Document::parse`, `Document::read`, and
+every stable call on what they return. The crate denies the operations
+that panic, and five fuzz targets run the entry points, the read-side
+calls, the edits and the writers (`fuzz/README.md`).
+
+**Two limits bound a read.** Work is counted in units: a byte read, an
+object visited, one turn of an inner loop. Memory is counted in bytes as
+the read asks for them, and nothing is given back, so the count runs
+ahead of what the process holds: a file that counted 7.25 GB held under
+1.6 GB. Neither limit is a time: a file counts the same on every run and on
+every machine of the same word size. Memory is counted from the sizes
+of the library's types, so a 32-bit build counts less than a 64-bit one
+for the same file.
+
+| limit | default | largest real file measured | margin |
+|---|---|---|---|
+| work | 2^34 units | 1,164,467,016 | 14.8 times |
+| memory, 64-bit | 64 GiB | 7,252,122,624 | 9.5 times |
+| memory, 32-bit and WebAssembly | 8 GiB | 4,242,007,577 | 2 times |
+
+The measurement covers the corpus and 8,521 files of a collection of
+real models. None is refused at the defaults.
+
+A read past a limit returns `ErrorKind::Limit` with a message that names
+the limit, such as "the read passed its work limit of 17179869184
+units". It gives nothing partial, and the second reader is not tried.
+A scene that fits the memory limit and not the address space, which
+can happen in WebAssembly, is refused with "the scene does not fit in
+memory" where the library sees the allocation fail, and can otherwise
+end the instance ("JavaScript").
+
+**Set lower limits for files from strangers.** The defaults are sized so
+that no real file is refused, not to protect a machine. A file of a few
+kilobytes can place one component millions of times: one real file of
+7,388 bytes expands to 8,388,606 placements, and its `mesh_json` takes
+21 seconds and 4 GB. The 64-bit defaults allow about 15 times that work and that memory
+before they refuse a file.
+`ReadOptions` sets the limits of one read:
+
+```rust,no_run
+use skpwright::{ErrorKind, Model, ReadOptions};
+
+fn main() -> Result<(), skpwright::Error> {
+    let bytes = std::fs::read("upload.skp").expect("the file is read");
+    let options = ReadOptions::new().work(1 << 28).memory(1 << 30);
+    match Model::parse_with(&bytes, &options) {
+        Ok(model) => println!("{} definitions", model.definition_count()),
+        Err(e) if matches!(e.kind(), ErrorKind::Limit) => println!("refused: {e}"),
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
+```
+
+The values above read every file of this repository's corpus, whose
+largest read takes 39,779,042 units and 154,869,764 bytes. A limit of 0 refuses every file a call has to read (`inspect_with` of a
+stream file reads only its header and still answers), `u64::MAX` is no
+limit, and a limit may be set above
+its default. `Model::read_with`, `Document::parse_with`,
+`Document::read_with`, `inspect_with`, `verify_with` and `repack_with`
+take the same options; the plain forms use `ReadOptions::new()`.
+`read_with` counts the file's length against the memory limit and does
+not read a longer file.
+
+**A model keeps the limits it was read under.** `limits()` returns them
+and `set_limits` replaces them, on `Model` and on `Document`. A clone
+keeps them, `Model::new()` has the defaults, and `Document::model` and
+`Document::from_model` hand them on. The later calls that do work in
+proportion to the file run under them:
+
+| call | past a limit |
+|---|---|
+| `Model::validate` | returns the findings so far, then one `FindingKind::Unchecked` |
+| `Model::mesh_json` | `Err` of kind `Limit` |
+| `Model::to_bytes`, `Model::write`, `Document::from_model` | `Err` of kind `Limit` when the check before the write stops ("Write a model") |
+| `Model::to_json` of a changed model | the JSON of the model as it stands, with no error |
+| `Document::model` | `Err` of kind `Limit`: it is a second read |
+| `Model::walk(limit)`, `placement_count(limit)` | stop at the `limit` they are given |
+
+`inspect` of a stream file and `detect_container` do constant work and
+count nothing.
+
+**What the guarantee leaves out.**
+
+- A write counts no work or memory of its own. It is bounded by the
+  model it is given, and by one counter: a write that would repeat more
+  than 256 MiB of values that many things share, such as one long name
+  on a million placements, is refused with `Limit`. The largest real
+  file repeats 635,891 bytes. Writing a 465 MB file peaked at 9.6 GB of
+  resident memory.
+- `Document::verify`, `repack`, `to_bytes`, `write` and the setters of
+  an opened `Document` are held to no limit. The document was read
+  under one.
+- Views and editing calls are not counted. Each is linear in the model
+  or close to it, but a few editing calls are linear per call, so a
+  long series of them is quadratic: renaming an environment or a style, `make_persistent_ids_unique`,
+  `add_relationship`, `save_environment`, `set_hatch`,
+  `set_procedure_kind_description`, and adding a placement to a model
+  with hatch patterns or to a definition with a procedure. The cycle check of
+  placement additions grows as m^1.5 over m additions. No file can cause this; only a caller's own loop
+  can.
+- Three steps are not counted yet. A file with a cycle among
+  definitions that each place many others takes about 6 seconds to
+  refuse at the defaults. A file built for it can make a writer's search
+  for anchors slower than linear in time, with memory still linear. And one step of reading an archive reads its entry table before any
+  limit is checked.
+- Cloning, comparing, dropping or printing a `Dictionary` or `Value`
+  that code has nested thousands of levels deep can overflow the stack.
+  No file gives such a tree: every reader stops at a fixed depth, 80
+  levels at most.
+- A depth or count the format caps gives that cap's own result, a
+  refusal or a part left out with a diagnostic, and not `Limit`.
+- Items of the `unstable` feature carry no guarantee.
+- The shipped build wraps on integer overflow where the code allows it.
+  The fuzz targets and the core library's tests of hostile files and of
+  deep nesting run a build that traps it.
+
+**The stack.** The library needs 1 MiB of stack on the calling thread
+and starts no thread of its own. Its tests run on threads of 512 KiB.
+
+**A deadline.** There is no limit in seconds. To hold a read to a time,
+run it on a thread and stop waiting for it:
+
+```rust,no_run
+use skpwright::Model;
+use std::{sync::mpsc, thread, time::Duration};
+
+fn main() {
+    let bytes = std::fs::read("upload.skp").expect("the file is read");
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let read = Model::parse(&bytes).map(|model| model.definition_count());
+        let _ = send.send(read);
+    });
+    match receive.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(count)) => println!("{count} definitions"),
+        Ok(Err(e)) => println!("{e}"),
+        Err(_) => println!("no answer in 10 seconds"),
+    }
+}
+```
+
+The abandoned thread runs on until it finishes or reaches a limit, so
+set the limits as well: they bound what it can still cost.
+
 ### Errors
 
 Every fallible call returns `skpwright::Error`. Its `Display` text is
@@ -1070,7 +1225,7 @@ fn main() -> Result<(), skpwright::Error> {
 | `UnsupportedRelease` | the file or the target is of a release or form the library does not handle: a stream file of the 8-bit string form that the grammar refuses, a file `verify` or `repack` refuses by its release, a header whose version names no release over a body of neither container, a string given to `str::parse::<Release>` that is not one of the 21 names |
 | `Truncated` | the data ends before a field or structure is complete, or a stored count or string length reaches past the end of the file. A file cut short and a file with a damaged count both give this kind |
 | `Damaged` | the data is there and cannot be read: a malformed header, a header of a known release over a body of neither container, an archive without `model.dat`, a ZIP, CRC-32 or DEFLATE failure. `Document::verify` returns it for a document that reads and does not reproduce the given bytes |
-| `Limit` | a length or count exceeds what the format can store |
+| `Limit` | a length or count exceeds what the format can store; a read passed the work or memory limit of its `ReadOptions`, which the message names; a write would repeat more than 256 MiB of shared values; or the check before a write stopped at the work limit ("Hostile input") |
 | `InvalidModel` | the model cannot be written: an index out of range, a face ring that names two vertices with no edge between them, a character the release's string form cannot hold; or a checked write of a model that holds something the target's SketchUp does not open ("Write a model") |
 | `NoSuchEntity` | a `Document` setter was given an id or a material name the document does not hold |
 | `InvalidInput` | an argument is not usable: an id that is not a vertex given to `set_vertex`, an id that names more than one entity in a stream document, an opacity that is not a number |
@@ -1370,11 +1525,17 @@ effect for the target release:
   when it opens the file".
 - `Kept` and `NotObserved` add nothing.
 
+The check runs under the model's limits. Where it stops at the work
+limit, its last finding is `Unchecked` and the write fails with
+`ErrorKind::Limit` and the message "validation stopped at the work
+limit of N units". Nothing is written.
+
 `WriteOptions::unchecked()` writes without the check: no finding stops
 the write and none adds a note. The writer still refuses what it
 cannot write. Use it for a model that holds a refused condition on
 purpose, or when you know more about the target SketchUp than the
 probes show.
+It does not lift the limit on repeated bytes ("Hostile input").
 
 ```rust,no_run
 use skpwright::{Model, Release, WriteOptions};
@@ -1390,7 +1551,7 @@ fn main() -> Result<(), skpwright::Error> {
 `Model::to_json`, `Model::mesh_json`, `Document::to_bytes`,
 `Document::write` and the `unstable` raw writes are not checked: a
 `Document` writes the file it holds, and only `Document::from_model`
-checks the model it is made from. The C ABI and the JavaScript
+checks the model it is made from. `Model::mesh_json` is still held to the model's limits. The C ABI and the JavaScript
 and Python packages write through the checked path and offer no
 unchecked write.
 
@@ -2132,7 +2293,7 @@ if (!m) {
 }
 const char *from = skpwright_source(m);               /* "2017"; NULL if it names no release */
 const char *json = skpwright_model_json(m);           /* the JSON document; owned by m */
-const char *mesh = skpwright_mesh_json(m);            /* meshes + composed scene */
+const char *mesh = skpwright_mesh_json(m);            /* meshes + composed scene; NULL past a limit */
 
 skpwright_write_target(m, "copy-2021.skp", "2021");   /* any release, by name; 0 on success */
 skpwright_write_release(m, "copy-2016.skp", 2016);    /* any release, by number */
@@ -2152,7 +2313,8 @@ skpwright_free(m);
 |---|---|
 | `skpwright_open(path)`, `skpwright_parse(data, len)` | a handle to the parsed model, or `NULL` |
 | `skpwright_source(m)` | the release the file names itself as, `"3"` … `"8"` or `"2013"` … `"2027"`; `NULL` when it names none |
-| `skpwright_model_json(m)`, `skpwright_mesh_json(m)` | the JSON document and the mesh JSON ("The JSON document") |
+| `skpwright_model_json(m)` | the JSON document ("The JSON document") |
+| `skpwright_mesh_json(m)` | the mesh JSON ("The JSON document"); `NULL` with `skpwright_last_error()` set when the scene passes a limit, and a later call tries again |
 | `skpwright_write_target(m, path, target)` | a file for the release `target` names: `"3"` … `"8"`, `"2013"` … `"2027"`, and no other name |
 | `skpwright_write_release(m, path, release)` | the same, with the release as a number: `3` … `8` or `2013` … `2027` |
 | `skpwright_write_buffer(m, target, &out, &len)` | the same bytes in memory; free them with `skpwright_buffer_free(out, len)` |
@@ -2162,6 +2324,10 @@ skpwright_free(m);
 | `skpwright_version()` | the library's version |
 | `skpwright_definition_count(m)`, `skpwright_geometry_run_count(m)` | counts |
 | `skpwright_free(m)` | release the handle |
+
+The C ABI reads with the default limits ("Hostile input"). A read past one returns `NULL` from `skpwright_open` and
+`skpwright_parse`; a write refused by one returns 2. In both cases
+`skpwright_last_error()` gives the message.
 
 Targets `"3"` to `"2020"` write the stream container, and `"2021"` to
 `"2027"` the archive container as one build of that year, with what the
@@ -2418,7 +2584,7 @@ The calls the package had before are unchanged:
 | `model.info` | the `FileInfo` of the file it was read from, with `null` in each place for a model that was not read from a file |
 | `model.defaultTarget()` | `"2027"`, the default target, whatever the file |
 | `model.convert(target, env?)` | `{ bytes, notes, target }`: the file for that release, what it could not hold as strings, and the target's name |
-| `model.meshJson()` | the mesh JSON, as a string |
+| `model.meshJson()` | the mesh JSON, as a string; throws when the scene passes a limit or the text is longer than the engine's longest string |
 | `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `undefined` when it has neither |
 
 A `FileInfo` is `{ container, target, version, revision }`. `container`
@@ -2426,6 +2592,15 @@ is `"stream"` or `"archive"`. `target` is the release the file names
 itself as, or `null`. `revision` is the model revision of an
 archive-container file and `null` for a stream file. `FileInfo` and the
 result of `convert` are plain objects and pass through `postMessage`.
+
+The package reads with the default limits ("Hostile input"), 8 GiB of
+memory in WebAssembly. A read or a write past one
+throws an `Error` with the library's message. Two failures are not the
+library's. A file near the 4 GiB a WebAssembly instance can address can
+end the instance with a `WebAssembly.RuntimeError`; make a new instance
+after one. And `meshJson` of a large scene can pass the engine's longest
+string, about 512 MB of text in V8, which throws and leaves the instance
+usable.
 
 A target name is one of `targets()`. `convert` takes an optional
 `{ unixTime, seed }`: the save time in whole seconds, which must fit an
@@ -2540,7 +2715,7 @@ The calls the package had before are unchanged:
 | `model.default_target()` | `"2027"`, the default target, whatever the file |
 | `model.convert(to)` | `(bytes, notes)`, the notes as strings |
 | `model.save(path, to, *, force=False)` | write the file, return the notes as strings |
-| `model.mesh_json()` | the mesh JSON, as a string |
+| `model.mesh_json()` | the mesh JSON, as a string; raises `skpwright.Error` when the scene passes a limit |
 | `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `None` when it has neither |
 
 `source` is a path (`str` or `os.PathLike`) or the file's content as
@@ -2556,7 +2731,7 @@ These calls keep their exceptions:
 | `ValueError` | `to` names no release; checked before anything is read or written |
 | `FileExistsError` | `dest` or `path` exists and `force` is not set |
 | `OSError` and its subclasses | a file cannot be read or written |
-| `skpwright.Error` | the bytes are not a SketchUp file, or the library fails |
+| `skpwright.Error` | the bytes are not a SketchUp file, a read or a write passed a limit ("Hostile input"; the package reads with the defaults), or the library fails |
 
 A `Model` can be used from several threads. Calls that read it may
 overlap. A call that changes it while another call on it runs raises
@@ -2579,12 +2754,15 @@ global interpreter lock.
   own added watermark (see `docs/SKP_FORMAT.md` §16.14). `attributes`
   holds the same entries in both, apart from the area and volume keys
   the conversion adds and the engineering length format it stores as
-  decimal feet. ZIP entries over
-  1 GiB, or claiming more compression than DEFLATE can reach, are
-  refused. Every file of every release in the corpus reads whole by one
+  decimal feet. A ZIP entry is bounded by the memory limit of the read, and one that
+claims more compression than DEFLATE can reach is refused. Every file of every release in the corpus reads whole by one
   grammar and writes back byte for byte (`docs/SKP_FORMAT.md` §14), the
   checkpoint sets of 2018, 2019 and 2020 among them. The committed saves
   of 2021 to 2025 read with no diagnostic and repack byte for byte.
+- **Hostile input.** No file makes the library panic, overflow a 1 MiB
+  stack, or pass the work and memory limits of its read; a file past a
+  limit is refused with `ErrorKind::Limit`. The section "Hostile input"
+  gives the defaults, what they leave out, and how to lower them.
 - **Writing.** Releases 3 to 8 and 2013 to 2027. Archive container: `Document::parse(b)?.to_bytes()? == b`
   for every corpus file, with and without re-encoding every entry;
   every corpus model writes and reads back equivalent under the same

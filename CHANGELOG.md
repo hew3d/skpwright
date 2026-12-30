@@ -37,11 +37,27 @@ A model prints as a JSON document that loads back as the same model, and the C l
 - Rust: `Model::uv_map_sized(face, side, [width, height])` is `uv_map` for a texture size the caller gives, in inches. A size that is zero, negative or not finite gives `None`.
 - Rust: `header_version(bytes)` returns the version string of a SketchUp header, whatever follows it, and `None` for bytes that do not begin with one.
 - Rust: `Model::move_image(id, to)` moves a placed image to another entity list. The image keeps its handle, its definition, its own name, paint, lock and identifier string, and its dictionaries, and a scene that hides it goes on hiding it. It keeps its persistent id unless something else that is not a vertex, in any list, has it too.
+- Rust: a read is held to a work limit and a memory limit. `ReadOptions` sets them (`new`, `work`, `memory`, `work_limit`, `memory_limit`, `DEFAULT_WORK`, `DEFAULT_MEMORY`), and `Model::parse_with`, `Model::read_with`, `Document::parse_with`, `Document::read_with`, `inspect_with`, `verify_with` and `repack_with` take them. The plain forms use the defaults: 2^34 units of work, and 64 GiB of counted memory on a 64-bit target or 8 GiB on a 32-bit one, WebAssembly included. `limits()` and `set_limits` on `Model` and `Document` give and replace the limits a model keeps for `validate`, `mesh_json`, a checked write and `Document::model`. `docs/SDK.md` has a new section, "Hostile input".
+- No file can make the library panic, overflow a stack of 1 MiB, or use work or memory past the limits of its read. The crate denies the operations that panic, five fuzz targets run the readers, the read-side calls, the edits and the writers, and each package runs a set of hostile files through its own surface. What the guarantee leaves out is listed in `docs/SDK.md`.
+- Rust: `FindingKind::Unchecked`, the 22nd kind. `Model::validate` of a model whose check passes the work limit returns the findings so far and then one `Unchecked`.
+- `.github/workflows/fuzz.yml` runs each fuzz target for 30 minutes a day. `fuzz/README.md` describes the targets and the campaign that precedes a release.
 
 ### Changed
 
 - **Breaking:** bytes that begin with a SketchUp header over a body of neither container no longer give `ErrorKind::NotSketchUp` from `inspect`, `Model::parse`, `Model::read` and `Document::parse`. They give `ErrorKind::Damaged` when the header's version names a release and `ErrorKind::UnsupportedRelease` when it names none, and the message holds the version. A stream-container file cut just after its header is such a file. Bytes with no header give `NotSketchUp` as before, and `verify` and `repack` return `NotSketchUp` for all three. The command-line tool's commands that read a model show the new messages; `verify` and `copy` say the file is not a SketchUp file, as before.
 - An `ImageId` is a number over the whole model, as an `InstanceId` is, so that it survives `move_image`. The same bytes still give the same handles and `images(within)` gives the same order. The `Debug` text of an `ImageId` and the `Ord` of two in different entity lists differ from 0.11.0.
+- **Breaking:** `Model::mesh_json` returns `Result<String, Error>`. It fails with `ErrorKind::Limit` when the scene or its text passes the model's limits. In the packages, C `skpwright_mesh_json` can return `NULL` for a valid handle with the error set, JavaScript `meshJson()` can throw and Python `mesh_json()` can raise. The command-line `mesh` exits 1 when the meshes cannot be produced.
+- **Breaking:** a read past its work or memory limit fails with `ErrorKind::Limit`, with nothing partial. Of 8,521 real files measured outside the corpus, none is refused at the defaults; the nearest is 9.5 times under the memory limit and 14.8 times under the work limit.
+- **Breaking:** a write that would repeat more than 256 MiB of values that many things share, such as one long name on a million placements, fails with `ErrorKind::Limit`. The largest real file measured repeats 635,891 bytes. `WriteOptions::unchecked()` does not lift it.
+- **Breaking:** a checked write whose `validate` stops at the work limit fails with `ErrorKind::Limit`.
+- **Breaking:** a writer refuses a value with more than 65 arrays nested in one another, with `ErrorKind::InvalidModel`, and `validate` reports it as `Unwritable`.
+- **Breaking:** `add_section_plane` returns `ErrorKind::Limit` when no section plane name is left.
+- A ZIP entry is bounded by the memory limit of the read. The fixed limit of 1 GiB an entry is gone, so archive files with a larger entry now read.
+- A stream-container file's layer folders are read to 64 levels and 10,000 places, and the read reports what it left out with `Diagnostic::Skipped`.
+- Command line: `validate` exits 1, and not 3, when the stopped check is its only finding, and says the model is not fully checked.
+- Several views, editing calls and writer steps that took time in proportion to the square of a model's size now take time in proportion to its size. `docs/SDK.md`, "Hostile input", lists what is still slower than linear.
+- An archive-container file reads faster: the 10.6 MB benchmark model takes about 12 percent less time.
+- Under `unstable`: `RawModel::scene` and `RawModel::mesh_json` return a `Result`, and many low-level reader functions take a budget and return `Error`. Added: `RawModel::parse_with`, `StreamDocument::open_with`, `ArchiveDocument::open_with`, `records_with`, `inventory_with`, `costs` and `Costs`.
 
 ### Fixed
 
@@ -50,6 +66,14 @@ A model prints as a JSON document that loads back as the same model, and the C l
 - `MaterialMut::set_texture_average` on a texture that is not colorized sets the second stored color too, keeping that color's alpha, as `set_color` does. It set the first alone, so the two calls gave the same accessors and different files.
 - A stream-container file that the whole-file read refuses is read by a second reader. That reader gave no display settings below release 6, read them one byte late for releases 6 to 2016, read them by release 2017's layout for releases 2018 to 2020, gave a wrong "shadows shown" for 2019 and 2020, and found no scenes at any release but 2017. It now gives the display settings, the shadow settings, and each scene's camera, display settings and shadow settings as the whole-file read does. Where it cannot read the saved styles or tell which is current, it can lack the active style, the anti-aliased-textures setting and the view's watermarks, and where it cannot read the display settings it gives no shadow settings; each is reported. At a release other than 2017, or when the file's entities cannot be walked either, a scene read this way lacks its hidden entities, its hidden layers and its active section planes. From release 6 a scene read this way can lack its style name. The read reports each with a diagnostic. It also reports scenes it could not find. No file SketchUp saved is known to take this path.
 - The `curves` count of `skpwright model` includes plain curves as well as arcs. It counted arcs only, so the template figure's 88 curves showed as 0.
+- `verify` and `repack` of a file with 250 scenes nested in one another overflowed a stack of 512 KiB.
+- A write of an archive whose central directory passes 4 GiB is refused. It was written with a truncated offset.
+- A stream-container file labelled as a release past 2020 is read by the layouts of 2020.
+- A material renamed in a model read from a 2021+ file with a physically based slot path passed `validate` and was then refused by a write at a stream release, as "outside its folder". The stream writer now follows slot paths before it checks.
+- `move_instance` and `move_image` take the entity's carried flag bits and drawing bytes with it. A write counts them in the `CarriedValueReplaced` note while the entity is in another container, and writes them again when it is back in its list as read. A removal closes up the places of the values that stay. A file read and written without an edit is unchanged.
+- A stream anchor whose way leads through a definition that places itself is written with the path through it once, and an archive anchor first reached past the depth limit is no longer lost.
+- A section plane added after a rename is numbered past the highest `Section n`.
+- A ring corner that names no vertex is a null UV pair in the model JSON.
 
 ## [0.11.0] (2026-12-23)
 

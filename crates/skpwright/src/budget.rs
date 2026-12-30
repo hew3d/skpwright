@@ -31,11 +31,16 @@ use crate::{detect_container, Container};
 
 /// Limits on one read and on the work that follows it.
 ///
-/// A limit counts work or memory, not time: the same file gives the same
-/// answer on every machine. A read that would pass one is refused with
+/// A limit counts work or memory, not time: a file counts the same on
+/// every run and on every machine of the same word size. Memory is counted
+/// from the sizes of the library's types, so a 32-bit build counts less
+/// than a 64-bit one for the same file. A read that would pass a limit is
+/// refused with
 /// [`ErrorKind::Limit`](crate::ErrorKind::Limit) and gives no partial
-/// model. A limit of 0 refuses every file; `u64::MAX` is no limit. A limit
-/// may be set above the default.
+/// model. A limit of 0 refuses every file a call
+/// has to read (`inspect_with` of a stream file reads only its header and
+/// still answers), `u64::MAX` is no limit, and a limit may be set above
+/// the default.
 ///
 /// A [`Model`](crate::Model) and a [`Document`](crate::Document) keep the
 /// options they were read with, and their `clone` keeps them too.
