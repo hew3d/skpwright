@@ -3388,7 +3388,7 @@ drawing-element header (its id is the id instances refer to) and pools:
 | `0x1393` section planes | `0x445c` | drawing element, plane `0x445d` (4 f64), name `0x445e`, symbol `0x445f`, hatch pattern id `0x4460` when one is set (§16.19) |
 | `0x1394` | — | id of the active section plane (present only while one is active; read as `GeometryRun::active_section`) |
 | `0x1395` 3D polylines | `0x4844` | drawing element, points `0x4845` (n × 3 f64, inches; §10.13) |
-| `0x1396` curves | `0x4a38` | entity base, member-edge count `0x4a39` (sums equal the edges carrying `0x0bbb`), `0x4a3a` u8 0, first and last member edge `0x4a3b` / `0x4a3c`. They are the pair of §6.4: each conversion of a 2017 corpus file, with `theater-2026`, stores for every curve the pair that rule gives from the stored order of its original (11,225 curves), and the first is the edge SketchUp's content dump of the original starts the curve with. An arc's are the edges at its start and end angle (`0x4c2d`), whichever way they run and wherever their storage starts (`corpus/2021/battery_door.skp`: a full circle whose first edge is not its first stored one). The direction of the member edges does not decide the pair: the web app kept all 88 curves of the template figure with the two ends of three open curves named in either order, and its download names them in the order given. SketchUp drops a curve whose two edges do not match it (a written file re-saved, `docs/WRITING.md`), and an arc whose angles are not those of its chain's ends whichever edges are named (§17.5) |
+| `0x1396` curves | `0x4a38` | entity base, member-edge count `0x4a39` (sums equal the edges carrying `0x0bbb`), `0x4a3a` u8 0, first and last member edge `0x4a3b` / `0x4a3c`. They are the pair of §6.4: each conversion of a 2017 corpus file, with `theater-2026`, stores for every curve the pair that rule gives from the stored order of its original (11,225 curves), and the first is the edge SketchUp's content dump of the original starts the curve with. An arc's are the edges at its start and end angle (`0x4c2d`), whichever way they run and wherever their storage starts (`corpus/2021/battery_door.skp`: a full circle whose first edge is not its first stored one). The direction of the member edges does not decide the pair: the web app kept all 88 curves of the template figure with the two ends of three open curves named in either order, and its download names them in the order given (`probes/curve-ends-before-web.skp`, `probes/curve-ends-after-web.skp`). SketchUp drops a curve whose two edges do not match it (a written file re-saved, `docs/WRITING.md`), and an arc whose angles are not those of its chain's ends whichever edges are named (§17.5) |
 | `0x1397` arc curves | `0x4c2c` | curve `0x4a38`, arc frame `0x4c2d` (16 f64): center, unit normal, plane offset (−normal·center), the radius-scaled x axis, the y axis (normal × x), the radius, and the start and end angles from the x axis (radians; a full circle ends at 0 or 2π). The 2017 body (§6.4) holds center, normal, x, start, end, y |
 | `0x1398` texts | `0x55f0` | §16.13 |
 | `0x1399` dimensions | `0x5bcc` | §16.13 |
@@ -5719,6 +5719,9 @@ the manifest by hash.
 
 ### 17.2 The probes
 
+Each hash is of the file SketchUp was shown, which a later writer may no
+longer produce.
+
 | probe | holds | SHA-256 | opened in | effect | what SketchUp did | save |
 |---|---|---|---|---|---|---|
 | `p01-1e-6-2017` | a square face, one corner lifted 1e-6 in | `692cd882cafedaaf885933c64426572fd9d5c44b3507a3c114106adb32da10b3` | Make 2017 | `Kept` | No difference. |  |
@@ -5951,7 +5954,8 @@ Which edges the curve record names as its first and last (§16.4) does
 not decide it. `p17-far-end` was given to the web app twice, once
 naming the two edges the angles pick, which lie inside the chain, and
 once naming the chain's two end edges. The download of each holds the 4
-edges and 5 vertices and no curve.
+edges and 5 vertices and no curve (`probes/p17-far-end-picked-web.skp`,
+`probes/p17-far-end-ends-web.skp`).
 
 **An arc that is not circular**, with a short y axis or with axes 60°
 apart, is kept by both, frame and angles as written.

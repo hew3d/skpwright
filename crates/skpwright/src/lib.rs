@@ -1019,15 +1019,6 @@ pub enum Diagnostic {
         /// The reason, as text.
         detail: String,
     },
-    /// The fallback reader gives no display settings (the model's or a
-    /// scene's) for a file of a release below 6: its display-settings block
-    /// has parts that release 2017's offsets do not hold (SKP_FORMAT §14.4).
-    /// A release 3 file holds no camera object to find the block by, so
-    /// whether it shows its shadows is not read either. Informational.
-    DisplaySettingsUnread {
-        /// The file's release name.
-        release: String,
-    },
     /// The CONTINUOUS single-archive walk (SKP_FORMAT §4s) parsed this file:
     /// `base` pre-model slots were calibrated, and the model section walked
     /// with zero desyncs (a continuous attempt either completes exactly or
@@ -1214,7 +1205,6 @@ impl Diagnostic {
                 | Diagnostic::HeuristicAnchor { .. }
                 | Diagnostic::WholeFile
                 | Diagnostic::WholeFileRefused { .. }
-                | Diagnostic::DisplaySettingsUnread { .. }
                 | Diagnostic::ContinuousWalk { .. }
                 | Diagnostic::ContinuousFallback { .. }
                 | Diagnostic::PadSlotBound { .. }
@@ -1400,7 +1390,7 @@ pub(crate) fn geometry_runs_within(
                 faces: run.count("CFace"),
                 loops: run.count("CLoop"),
                 edge_uses: run.count("CEdgeUse"),
-                curves: run.count("CArcCurve"),
+                curves: run.count("CCurve").saturating_add(run.count("CArcCurve")),
                 dimensions: run.count("CDimensionLinear"),
                 texts: run.count("CText"),
                 section_planes: run.count("CSectionPlane"),

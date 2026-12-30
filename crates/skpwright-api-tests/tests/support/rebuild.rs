@@ -317,7 +317,8 @@ impl<'a> Rebuild<'a> {
             .texture()
             .filter(|t| !t.image().is_empty() && t.size().iter().all(|&s| s > 0.0));
         let mut results = Vec::new();
-        // The color and the average are set apart from each other.
+        // On a texture that is not colorized, the color and the average each
+        // set both stored colors, so the average is set after the color.
         if texture.is_some() {
             results.push(("MaterialMut::set_colorized", x.set_colorized(m.colorized())));
         }

@@ -1427,9 +1427,12 @@ fn write(dir: &str) {
     let d8 = write_d8(dir, observed);
     refused += d8.iter().filter(|e| e["written"] != true).count();
     entries.extend(d8);
-    // Rows of the acceptance model's files are recorded by hand.
+    // Rows of the acceptance model's files and of uploads written once are
+    // recorded by hand.
     let recorded = earlier["probes"].as_array().cloned().unwrap_or_default();
-    let recorded = recorded.into_iter().filter(|p| p["made"] == ACCEPTANCE);
+    let recorded = recorded
+        .into_iter()
+        .filter(|p| p["made"] == ACCEPTANCE || p["made"] == UPLOAD);
     let generated = entries.len();
     entries.extend(recorded);
     let kept = entries.len() - generated;
@@ -1501,6 +1504,9 @@ fn check(manifest: &str, name: &str, file: &str) -> Result<(), String> {
 
 /// The `made` value of a row recorded from a file of the acceptance example.
 const ACCEPTANCE: &str = "examples/acceptance.rs";
+
+/// The `made` value of a row recorded from a file written once and uploaded.
+const UPLOAD: &str = "recorded upload";
 
 /// `check` of the acceptance model's row: the counts, and whether `file`
 /// holds a classification schema.

@@ -34,8 +34,8 @@ use crate::model::Error;
 use crate::settings::*;
 use crate::stream_ar::{Collected, Frame, S16};
 use crate::stream_file::{
-    AttrVal, Axes17, Body, Camera17, Entry, File17, InstanceClass, Layer17, Pre, Ptr, Rendering17,
-    Shadow17, Style17, StyleVal, Watermark17, ITEM_WATERMARKS,
+    AttrVal, Axes17, Body, Camera17, Entry, File17, InstanceClass, Layer17, Pre, Ptr, Shadow17,
+    Style17, StyleVal, Watermark17, ITEM_WATERMARKS,
 };
 use crate::stream_settings::Settings17;
 use crate::twin::Twin;
@@ -1463,7 +1463,7 @@ fn images(ids: &[u32], records: &Records<'_>) -> Vec<Image> {
 /// A camera. A release before 4 holds the unit view direction in place
 /// of the target (§14, [`crate::Release::camera_is_object`]): the target
 /// reads as the point one inch along it from the eye.
-fn camera(c: &Camera17, release: crate::Release) -> Option<Camera> {
+pub(crate) fn camera(c: &Camera17, release: crate::Release) -> Option<Camera> {
     let mut body = c.body;
     let mut direction = None;
     if !release.camera_is_object() {
@@ -1503,8 +1503,8 @@ fn camera_of(p: &Ptr, records: &Records<'_>, release: crate::Release) -> Option<
 /// The display settings of a block of `release`. The fields a release's
 /// block has no byte for (§14, [`crate::Release::rendering_parts`])
 /// read as the default document's.
-fn rendering(r: &Rendering17, release: crate::Release) -> Option<(RenderingOptions, bool)> {
-    let block = release.rendering_in(&r.fields.0, &crate::stream_build::rendering_block());
+pub(crate) fn rendering(held: &[u8], release: crate::Release) -> Option<(RenderingOptions, bool)> {
+    let block = release.rendering_in(held, &crate::stream_build::rendering_block());
     let shown = block.get(27).is_some_and(|&b| b != 0);
     let mut ro = RenderingOptions::from_2017(&block, 0)?;
     // A release with no endpoints part reads its length as SketchUp does,
@@ -1727,7 +1727,7 @@ fn settings(
     let mut s = Settings17::default();
     let mut displayed = false;
     s.camera = camera_of(&f.camera, records, f.release);
-    if let Some((ro, shown)) = rendering(&f.rendering, f.display_release()) {
+    if let Some((ro, shown)) = rendering(&f.rendering.fields.0, f.display_release()) {
         displayed = shown;
         s.rendering = Some(ro);
     }
@@ -1889,7 +1889,7 @@ fn settings(
         let flags = sc.flags;
         let has = |bit: u32| flags & bit != 0;
         let view = has(2)
-            .then(|| rendering(&sc.rendering, f.display_release()))
+            .then(|| rendering(&sc.rendering.fields.0, f.display_release()))
             .flatten();
         let shown = view.as_ref().map(|(_, shown)| *shown);
         let slots = |v: &[Ptr]| -> Vec<usize> {
@@ -2445,7 +2445,7 @@ mod tests {
                 let name = path.display();
                 let mut g = RawModel::parse_grammar(&d, &hdr, crate::budget::unlimited())
                     .unwrap_or_else(|e| panic!("{name}: {e}"));
-                let w = RawModel::parse_walk(&d, hdr, crate::budget::unlimited()).unwrap();
+                let mut w = RawModel::parse_walk(&d, hdr, crate::budget::unlimited()).unwrap();
                 assert!(
                     g.definitions.iter().any(|d| d.thumbnail_camera.is_some())
                         || g.definitions.is_empty(),
@@ -2467,7 +2467,18 @@ mod tests {
                 }
                 g.active_layer = None;
                 g.current_material = None;
-                // The walk reads no style items beyond the settings.
+                // The walk reads no style items beyond the settings, and
+                // says so once.
+                let held = g.styles.iter().any(|s| !s.items.is_empty());
+                let before = w.diagnostics.len();
+                w.diagnostics.retain(|d| {
+                    !matches!(d, crate::Diagnostic::Skipped { class, .. } if class == "style settings")
+                });
+                assert_eq!(
+                    before - w.diagnostics.len(),
+                    usize::from(held),
+                    "{name}: style items"
+                );
                 for s in &mut g.styles {
                     s.items.clear();
                 }

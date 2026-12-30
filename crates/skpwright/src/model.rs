@@ -2048,7 +2048,7 @@ impl RawModel {
                     faces: count("CFace"),
                     loops: count("CLoop"),
                     edge_uses: count("CEdgeUse"),
-                    curves: count("CArcCurve"),
+                    curves: count("CCurve").saturating_add(count("CArcCurve")),
                     dimensions: count("CDimensionLinear"),
                     texts: count("CText"),
                     section_planes: count("CSectionPlane"),
@@ -3867,12 +3867,6 @@ impl RawModel {
                     Diagnostic::WholeFileRefused { detail } => {
                         j.m_str("kind", "whole_file_refused");
                         j.m_str("detail", detail);
-                    }
-                    Diagnostic::DisplaySettingsUnread { release } => {
-                        // Informational; excluded by the is_desync filter
-                        // above — serialized here only for match completeness.
-                        j.m_str("kind", "display_settings_unread");
-                        j.m_str("release", release);
                     }
                     Diagnostic::ContinuousWalk { base } => {
                         // Informational; excluded by the is_desync filter

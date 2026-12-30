@@ -8,10 +8,11 @@
 //! containers, and SketchUp reports the first as the material's color.
 //!
 //! So `color()` and `texture_average()` of such a texture are the first
-//! place, and the second is carried for a write. `set_color` stores its
-//! color in both places; `set_texture_average` and `set_color_alpha` store
-//! in the first alone. A colorized texture and a material without a texture
-//! hold what the accessors say already.
+//! place, and the second is carried for a write. `set_color` and
+//! `set_texture_average` store their three color channels in both places,
+//! the second keeping its own alpha; `set_color_alpha` stores in the first
+//! alone. A colorized texture and a material without a texture hold what
+//! the accessors say already.
 #![cfg(feature = "unstable")]
 
 mod common;
@@ -225,7 +226,7 @@ fn only_a_change_of_the_color_moves_the_places() {
 }
 
 #[test]
-fn an_average_set_is_the_color_and_leaves_the_second_place() {
+fn an_average_set_is_the_color_and_the_second_place() {
     for source in HOUSES {
         let m = edited(source, |x| x.set_texture_average(color(NEW)).unwrap());
         let want = (color(NEW), Some(color(NEW)));
@@ -233,7 +234,7 @@ fn an_average_set_is_the_color_and_leaves_the_second_place() {
 
         let bytes = written(&m, Release::LATEST);
         let (_, attrs, average) = attributes(&bytes, WOOD);
-        assert_eq!((attrs, average), (rgb(SECOND), NEW), "{source}");
+        assert_eq!((attrs, average), (rgb(NEW), NEW), "{source}");
         assert_eq!(
             accessors(&Model::parse(&bytes).unwrap(), WOOD),
             want,
@@ -241,7 +242,7 @@ fn an_average_set_is_the_color_and_leaves_the_second_place() {
         );
 
         let bytes = written(&m, Release::R2017);
-        assert_eq!(places(&bytes, WOOD), (Some(NEW), Some(SECOND)), "{source}");
+        assert_eq!(places(&bytes, WOOD), (Some(NEW), Some(NEW)), "{source}");
     }
 }
 

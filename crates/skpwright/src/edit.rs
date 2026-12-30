@@ -975,13 +975,17 @@ impl MaterialMut<'_> {
     /// ([`texture_average`](crate::MaterialRef::texture_average)), all four
     /// channels; [`ErrorKind::InvalidInput`](crate::ErrorKind) on a solid
     /// material. A colorized texture's tint does not follow. On any other
-    /// texture this is also its [`color`](crate::MaterialRef::color).
+    /// texture this is also its [`color`](crate::MaterialRef::color), and
+    /// the second color the file holds takes the three color channels, its
+    /// own alpha kept, as [`set_color`](Self::set_color) does.
     pub fn set_texture_average(&mut self, average: Color) -> Result<(), Error> {
         self.textured()?;
         let new = Some([average.r, average.g, average.b, average.a]);
         if color_and_average(self.held()).is_some_and(|[_, held]| held == new) {
             return Ok(());
         }
+        let held = self.model.material(self.id).map(|m| m.color());
+        let alpha = held.map_or(255, |c| c.a);
         if let Material::Textured {
             colorized,
             avg_rgba,
@@ -989,11 +993,14 @@ impl MaterialMut<'_> {
             ..
         } = self.raw()
         {
-            *if *colorized {
-                texture_avg_rgba
+            if *colorized {
+                *texture_avg_rgba = new;
             } else {
-                avg_rgba
-            } = new;
+                // The second place keeps its own alpha.
+                let second = texture_avg_rgba.map_or(alpha, |c| c[3]);
+                *texture_avg_rgba = Some([average.r, average.g, average.b, second]);
+                *avg_rgba = new;
+            }
         }
         Ok(())
     }

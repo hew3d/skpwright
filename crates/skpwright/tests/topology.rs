@@ -11,7 +11,7 @@ fn corpus(name: &str) -> Vec<u8> {
     std::fs::read(p).unwrap()
 }
 
-/// (file, [(V, E, F, L, EU, Arc, satisfied, constraints)] per run, in order).
+/// (file, [(V, E, F, L, EU, curves, satisfied, constraints)] per run, in order).
 /// Concrete topology is ground truth from each `.dae`; the (satisfied,
 /// constraints) back-ref counts are cross-checked against the Python reference.
 type Run = (usize, usize, usize, usize, usize, usize, usize, usize);
@@ -94,17 +94,32 @@ fn box_topology_matches_between_containers() {
     }
 }
 
+/// The template figure is the definition "Chris" of box.skp, a run of 652
+/// vertices. Its 88 curves are plain curves (`CCurve`), so a count of arc
+/// curves alone gives 0 here.
+#[test]
+fn template_figure_counts_its_curves() {
+    let d = corpus("box.skp");
+    let m = skpwright::unstable::raw::RawModel::parse(&d).unwrap();
+    let figure = m
+        .geometry
+        .iter()
+        .find(|r| r.topology.vertices == 652)
+        .expect("the template figure's run");
+    assert_eq!(figure.topology.curves, 88, "template figure: curves");
+}
+
 #[test]
 fn topology_matches_ground_truth() {
     for (file, runs) in CASES {
         let d = corpus(file);
         let got = skpwright::unstable::geometry_runs(&d);
         assert_eq!(got.len(), runs.len(), "{file}: run count");
-        for (r, &(v, e, f, l, eu, arc, sat, con)) in got.iter().zip(runs.iter()) {
+        for (r, &(v, e, f, l, eu, curves, sat, con)) in got.iter().zip(runs.iter()) {
             let t = &r.topology;
             assert_eq!(
                 (t.vertices, t.edges, t.faces, t.loops, t.edge_uses, t.curves),
-                (v, e, f, l, eu, arc),
+                (v, e, f, l, eu, curves),
                 "{file}: topology"
             );
             assert_eq!(r.resolved, (sat, con), "{file}: back-ref resolution");

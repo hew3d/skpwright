@@ -3636,6 +3636,142 @@
      "reason": "a release 2017 file was run in Make 2017 only"
     }
    }
+  },
+  {
+   "name": "p17-far-end-ends-latest",
+   "kind": "ArcOffChain",
+   "release": "latest",
+   "made": "recorded upload",
+   "written": true,
+   "sha256": "6c0e296b8ceb3c64725cb0d56e09f94cd48c46a1d795fae1b72a8df7c15ba651",
+   "bytes": 6516,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "arc from 2.9 to 6.0415926535897935, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 39.37, 0.0], edges [[[-39.37, 4.821434448243129e-15, 0.0], [-27.83879397531437, 27.838793975314378, 0.0]], [[-27.83879397531437, 27.838793975314378, 0.0], [2.4107172241215647e-15, 39.37, 0.0]], [[2.4107172241215647e-15, 39.37, 0.0], [27.838793975314378, 27.83879397531437, 0.0]], [[27.838793975314378, 27.83879397531437, 0.0], [39.37, 0.0, 0.0]]]; the curve names the chain's end edges 9 and 3 as its first and last",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the file was given to the web app only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The curve is dropped and its edges kept.",
+     "save_sha256": "f8a8def56709aa9a15250a46e498ba8516a1bc12640d5941abbfa57e096470d4",
+     "save_file": "p17-far-end-ends-web.skp"
+    }
+   }
+  },
+  {
+   "name": "p17-far-end-picked-latest",
+   "kind": "ArcOffChain",
+   "release": "latest",
+   "made": "recorded upload",
+   "written": true,
+   "sha256": "a6e22e3ed8bfd71243bed9a1d9151397b89bba75af99e971f595ed98971e4383",
+   "bytes": 6517,
+   "counts": {
+    "curves": 1,
+    "definitions": 0,
+    "edges": 4,
+    "faces": 0,
+    "instances": 0,
+    "vertices": 5
+   },
+   "detail_as_written": "arc from 2.9 to 6.0415926535897935, center [0.0, 0.0, 0.0], x [39.37, 0.0, 0.0], y [0.0, 39.37, 0.0], edges [[[-39.37, 4.821434448243129e-15, 0.0], [-27.83879397531437, 27.838793975314378, 0.0]], [[-27.83879397531437, 27.838793975314378, 0.0], [2.4107172241215647e-15, 39.37, 0.0]], [[2.4107172241215647e-15, 39.37, 0.0], [27.838793975314378, 27.83879397531437, 0.0]], [[27.838793975314378, 27.83879397531437, 0.0], [39.37, 0.0, 0.0]]]; the curve names the edges 7 and 5, which the arc's angles pick, as its first and last",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the file was given to the web app only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Altered",
+     "differences": "The curve is dropped and its edges kept.",
+     "save_sha256": "ed8c70a6c3e0690fb39d41f0da0a2d3db4332c1dc2d96cdc68a9219ccfd67905",
+     "save_file": "p17-far-end-picked-web.skp"
+    }
+   }
+  },
+  {
+   "name": "curve-ends-before-latest",
+   "kind": "NoFinding",
+   "release": "latest",
+   "made": "recorded upload",
+   "written": true,
+   "sha256": "25c5e501ddf5fa47799016324830a30850fb84e8acfb51edaca097b1fa4f14fc",
+   "bytes": 111200,
+   "counts": {
+    "curves": 88,
+    "definitions": 1,
+    "edges": 684,
+    "faces": 32,
+    "instances": 0,
+    "vertices": 652
+   },
+   "detail_as_written": "the template figure's definition with 88 curves; three open curves name their first and last edge as curve 3372 (9 edges) 3369 and 3932; curve 3770 (14 edges) 3785 and 3838; curve 3806 (6 edges) 4010 and 4012",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the file was given to the web app only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference in the curves: 88 curves and 684 edges, the same members in the same chain order, and each curve names its ends as given.",
+     "save_sha256": "90ad13e020764b082756ddfb2f832c4e510b9bcdbb426a69f6da1801e8e4a781",
+     "save_file": "curve-ends-before-web.skp"
+    }
+   }
+  },
+  {
+   "name": "curve-ends-after-latest",
+   "kind": "NoFinding",
+   "release": "latest",
+   "made": "recorded upload",
+   "written": true,
+   "sha256": "9162a9cfa1aa9d9435cc722637c41929090f0418aeba2bc38b80c474550956a0",
+   "bytes": 111200,
+   "counts": {
+    "curves": 88,
+    "definitions": 1,
+    "edges": 684,
+    "faces": 32,
+    "instances": 0,
+    "vertices": 652
+   },
+   "detail_as_written": "the template figure's definition with 88 curves; three open curves name their first and last edge as curve 3372 (9 edges) 3932 and 3369; curve 3770 (14 edges) 3838 and 3785; curve 3806 (6 edges) 4012 and 4010",
+   "observations": {
+    "make2017": {
+     "run": false,
+     "effect": "NotObserved",
+     "reason": "the file was given to the web app only"
+    },
+    "web": {
+     "run": true,
+     "opened": true,
+     "dialogs": [],
+     "effect": "Kept",
+     "differences": "No difference in the curves: 88 curves and 684 edges, the same members in the same chain order, and each curve names its ends as given.",
+     "save_sha256": "3709f46c96859170360d3e6ebfe4c542a0734e2027dbf0c5b0644872b4b7ff5c",
+     "save_file": "curve-ends-after-web.skp"
+    }
+   }
   }
  ]
 }

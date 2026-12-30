@@ -15,10 +15,11 @@ walks the corpus reads a broken file.
 |---|---|
 | `manifest.json` | one entry per probe file: what it holds, its SHA-256, and what each SketchUp did with it |
 | `<probe>-make2017.skp` | SketchUp Make 2017's save of `<probe>-2017.skp`, kept when the save shows a change |
-| `<probe>-web.skp` | the web app's download of `<probe>-latest.skp`, kept when the download shows a change |
+| `<probe>-web.skp` | the web app's download of `<probe>-latest.skp`, kept when the download shows a change or the specification cites it |
 
-The probe files themselves are not committed. The generator writes them
-with a fixed save time and seed, so the same bytes come out each time:
+The probe files themselves are not committed. The generator writes them,
+apart from the recorded uploads below, with a fixed save time and seed, so
+the same bytes come out each time:
 
 ```sh
 cargo run --release -p skpwright --features unstable --example probes -- write <dir>
@@ -27,7 +28,8 @@ cargo run --release -p skpwright --features unstable --example probes -- write <
 It writes each probe as release 2017 (`<probe>-2017.skp`, for Make
 2017) and as the latest release (`<probe>-latest.skp`, for the web
 app), and a `manifest.json` in `<dir>`. Observations already recorded
-in a manifest there are kept; a new probe's are empty. The generator
+in a manifest there are kept, as are the rows the generator does not make;
+a new probe's observations are empty. The generator
 writes unchecked, since a checked write refuses or annotates what the
 probes hold on purpose.
 
@@ -49,12 +51,16 @@ Each entry of `probes` has:
 | `name` | the probe file's name without `.skp` |
 | `kind` | the `FindingKind` the probe is for, `Control`, or `NoFinding` for a change `Model::validate` does not report |
 | `release` | `2017` or `latest` |
-| `made` | `public API`, `raw` when the stable API cannot build the condition, or `examples/acceptance.rs` for a file of that example, whose row `write` keeps |
+| `made` | `public API`, `raw` when the stable API cannot build the condition, `examples/acceptance.rs` for a file of that example, or `recorded upload` for a file written once and not by the generator; `write` keeps the rows of the last two |
 | `written` | false when the writer cannot produce the condition; `reason` says why |
 | `sha256`, `bytes`, `counts` | the probe file as the generator wrote it |
 | `detail_as_written` | the condition as read back from the probe file |
 | `observations.make2017`, `observations.web` | `run`, `opened`, `dialogs` (word for word), `effect`, `differences`, and SketchUp's save by `save_sha256` and, when committed, `save_file` |
 | `earlier_file` | on a withdrawn probe: the file that was run before the withdrawal, with its hash and observations |
+
+`sha256` is the hash of the file SketchUp was shown. The writer has changed
+since most probes were run, so a probe written today can hash differently;
+the entry still describes the file of its hash.
 
 An effect is `Kept`, `Altered`, `Refused` or `NotObserved`, as §17.1 of
 the specification defines them. A release 2017 probe was run in Make
@@ -95,6 +101,14 @@ The probes were run in two rounds. The second added `p09-0.001deg`,
 `p09-0.1deg`, `p10-texture-size`, `p10-dimension`, `p10-text`,
 `p10-camera-up`, `p12-self-2017`, the `p17`, `p18` and `p19` probes and
 `c3-down`, and ran `p12-self-latest` a second time.
+
+Four rows are recorded uploads to the web app, latest release only, which
+`write` does not make and `check` does not test. `p17-far-end-ends-latest`
+and `p17-far-end-picked-latest` are the `p17-far-end` geometry with the
+curve naming the chain's two end edges, and the two edges the arc's angles
+pick. `curve-ends-before-latest` and `curve-ends-after-latest` hold the
+template figure, three of whose open curves name their two ends in opposite
+orders in the two files.
 
 `p09-opposite`, a stored normal opposite its loop, is withdrawn. Both
 writers turn a loop to agree with its normal, so the file is an

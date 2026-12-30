@@ -719,7 +719,7 @@ two and `set_texture_average` return `InvalidInput` on a solid
 material. A file holds a second color beside the average of a texture
 that is not colorized, and the two can differ by rounding. No getter
 gives the second: a write of a model read from a file keeps it,
-`set_color` sets it too, and it is the color only where the file stores
+`set_color` and `set_texture_average` set it too, and it is the color only where the file stores
 no average. A color set on a texture built through the API leaves the
 average to the writer, which puts the color there. The alpha of
 `color()` is the stored byte, not the opacity: a stream-container file

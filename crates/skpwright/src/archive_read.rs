@@ -2137,7 +2137,7 @@ fn container(
                 faces: faces.len(),
                 loops,
                 edge_uses: uses,
-                curves: count(ARC_CURVES)?,
+                curves: count(PLAIN_CURVES)?.saturating_add(count(ARC_CURVES)?),
                 dimensions: count(DIMENSIONS)?,
                 texts: count(TEXTS)?,
                 section_planes: count(SECTION_PLANES)?,

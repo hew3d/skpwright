@@ -422,7 +422,9 @@ pub(crate) fn camera_at(d: &[u8], at: usize) -> bool {
 /// escalated).
 pub(crate) fn viewpage_tag_before(d: &[u8], pre: usize) -> bool {
     if let Some(s) = pre.checked_sub(15) {
-        if span(d, s, 15) == Some(b"\xff\xff\x0c\x00\x09\x00CViewPage") {
+        if span(d, s, 2) == Some(b"\xff\xff")
+            && span(d, s.saturating_add(4), 11) == Some(b"\x09\x00CViewPage")
+        {
             return true;
         }
     }

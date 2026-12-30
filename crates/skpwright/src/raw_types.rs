@@ -762,6 +762,7 @@ pub struct Topology {
     pub faces: usize,
     pub loops: usize,
     pub edge_uses: usize,
+    /// Plain and arc curves.
     pub curves: usize,
     /// Non-mesh annotation entities in the run (Phase 6.2: house-plus's
     /// extras surface as counts, never as geometry): linear dimensions,
