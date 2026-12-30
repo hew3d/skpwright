@@ -588,6 +588,12 @@ fn another_value(class: &str, at: usize, bytes: usize) -> Diagnostic {
     }
 }
 
+/// Charge the value of `r` before it is kept, or a report of it made.
+fn charge_kept(r: &Rec<'_>) -> Result<(), crate::Error> {
+    r.budget.reserve(crate::archive_catalogue::SKIPPED)?;
+    r.budget.copy(r.data.len())
+}
+
 impl Reader {
     pub(crate) fn new() -> Reader {
         Reader {
@@ -680,10 +686,8 @@ impl Reader {
             if same {
                 continue;
             }
-            // The value kept, or a report of it: many owners can name one
-            // record.
-            let kept = r.budget.reserve(crate::archive_catalogue::SKIPPED);
-            if kept.is_err() || r.budget.copy(r.data.len()).is_err() {
+            // Many owners can name one record.
+            if charge_kept(&r).is_err() {
                 break;
             }
             let start = if row.section == Section::MetaDat {
@@ -808,6 +812,10 @@ impl Reader {
                     owner: ConstOwner::Material(index),
                     ordinal: 0,
                 };
+                // The record can be of any length.
+                if charge_kept(&mark).is_err() {
+                    return;
+                }
                 self.keep(key, mark.off.saturating_sub(6), mark.data);
             }
         }
@@ -980,6 +988,10 @@ impl Reader {
             }
         }
         for r in odd {
+            // The word can be of any length.
+            if charge_kept(&r).is_err() {
+                return;
+            }
             let record = named.get(&r.off);
             let keys = record.and_then(|(name, image)| listed.get(&(name.as_str(), *image)));
             match keys {
@@ -1813,5 +1825,78 @@ mod tests {
             assert!(out.contains(" hasTexture=\"0\""), "{out}");
             assert!(out.contains(" colorizeType=\"1\""), "{out}");
         }
+    }
+
+    /// A record `tag` holding `data`, as the archive frames it.
+    fn framed(tag: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = tag.to_le_bytes().to_vec();
+        out.extend(u32::try_from(data.len()).unwrap().to_le_bytes());
+        out.extend(data);
+        out
+    }
+
+    /// The length of a value a damaged or crafted file can give a record.
+    const LONG: usize = 1 << 20;
+
+    #[test]
+    fn a_long_image_mark_is_charged_before_it_is_kept() {
+        let budget = crate::ReadOptions::new().memory(LONG as u64 / 2).budget();
+        let value = vec![7; LONG];
+        let mark = Rec {
+            tag: 0x32CA,
+            data: &value,
+            off: 6,
+            budget: &budget,
+        };
+        let mut reader = Reader::new();
+        reader.image_marks(&Model::new().raw, &[(0, mark)]);
+        assert!(reader.kept.is_empty());
+        assert!(budget.check().is_err());
+    }
+
+    /// An archive of one image.
+    struct OneImage(Budget);
+
+    impl crate::zip::Entries for OneImage {
+        fn budget(&self) -> &Budget {
+            &self.0
+        }
+        fn read(&self, _: &str) -> Result<Option<Vec<u8>>, crate::Error> {
+            Ok(Some(b"image".to_vec()))
+        }
+        fn list(&self) -> Vec<(String, usize)> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_long_watermark_word_is_charged_before_it_is_kept() {
+        let zip = OneImage(crate::ReadOptions::new().memory(LONG as u64 / 2).budget());
+        let image = framed(0x2EE6, &framed(0x2328, &framed(0x232A, b"i.png")));
+        let mark = [
+            framed(0x2EE4, b"mark"),
+            framed(0x2EE2, &vec![7; LONG]),
+            image,
+        ]
+        .concat();
+        let list = framed(0x2CED, &framed(WATERMARK, &mark));
+        let top = framed(0x0203, &framed(0x2CEC, &list));
+        let top = Rec {
+            tag: 0x01F4,
+            data: &top,
+            off: 6,
+            budget: &zip.0,
+        };
+        let mut model = Model::new().raw;
+        model.watermarks.push(crate::Watermark {
+            name: "mark".into(),
+            image_bytes: Some(b"image".to_vec()),
+            ..Default::default()
+        });
+        let top = Node::of(top).unwrap();
+        let mut reader = Reader::new();
+        reader.watermarks(&top, &zip, &model);
+        assert!(reader.kept.is_empty());
+        assert!(zip.0.check().is_err());
     }
 }
