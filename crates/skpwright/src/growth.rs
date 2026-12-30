@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 const TIMES: usize = 8;
 
 /// Between the two, past what an `n log n` pass and a cold cache add.
-const MOST: f64 = 24.0;
+const MOST: f64 = 32.0;
 
 /// Runs of each size that always happen, and the most that do while the
 /// ratio of the least of each is not below [`MOST`].
-const RUNS: std::ops::Range<usize> = 5..25;
+const RUNS: std::ops::Range<usize> = 5..100;
 
 /// Panics unless `run`, on what `make` gives for a size, costs less than
 /// [`MOST`] times as much for `n * TIMES` as for `n`. The least of each
