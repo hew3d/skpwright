@@ -442,28 +442,58 @@ pub(crate) fn write_archive(entries: &[OutEntry<'_>]) -> Result<Vec<u8>, String>
     Ok(z)
 }
 
+/// The tables of [`crc32`]: `TABLES[n][b]` is the register that byte `b`
+/// leaves once `n` zero bytes follow it.
+// bound: every index is a byte, or masked to one, and each table holds 256
+#[allow(clippy::indexing_slicing)]
+static TABLES: [[u32; 256]; 8] = {
+    let mut t = [[0u32; 256]; 8];
+    let mut byte = 0u32;
+    while byte < 256 {
+        let mut c = byte;
+        let mut bit = 0;
+        while bit < 8 {
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
+            bit += 1;
+        }
+        t[0][byte as usize] = c;
+        byte += 1;
+    }
+    let mut n = 1;
+    while n < 8 {
+        let mut byte = 0;
+        while byte < 256 {
+            let c = t[n - 1][byte];
+            t[n][byte] = t[0][(c & 0xFF) as usize] ^ (c >> 8);
+            byte += 1;
+        }
+        n += 1;
+    }
+    t
+};
+
 /// CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320), as ZIP stores it.
-// bound: the table index is masked to eight bits and the table holds 256
+///
+/// Eight bytes are taken at a time: the registers that the eight leave add
+/// up by XOR.
+// bound: every index is a byte, or masked to one, and each table holds 256
 #[allow(clippy::indexing_slicing)]
 pub fn crc32(data: &[u8]) -> u32 {
-    static TABLE: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        let mut t = [0u32; 256];
-        for (i, slot) in (0u32..).zip(t.iter_mut()) {
-            let mut c = i;
-            for _ in 0..8 {
-                c = if c & 1 != 0 {
-                    0xEDB8_8320 ^ (c >> 1)
-                } else {
-                    c >> 1
-                };
-            }
-            *slot = c;
-        }
-        t
+    let t = &TABLES;
+    let (eights, rest) = data.as_chunks::<8>();
+    let c = eights.iter().fold(!0u32, |c, eight| {
+        let x = u64::from_le_bytes(*eight) ^ u64::from(c);
+        x.to_le_bytes()
+            .iter()
+            .zip(t.iter().rev())
+            .fold(0, |sum, (&b, table)| sum ^ table[usize::from(b)])
     });
-    !data.iter().fold(!0u32, |c, &b| {
-        table[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8)
+    !rest.iter().fold(c, |c, &b| {
+        t[0][((c ^ u32::from(b)) & 0xFF) as usize] ^ (c >> 8)
     })
 }
 
@@ -477,6 +507,37 @@ pub(crate) mod tests {
     fn crc32_known_vector() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32(b""), 0);
+    }
+
+    #[test]
+    fn crc32_is_that_of_the_definition_at_every_length() {
+        let data: Vec<u8> = (0..100u32).map(|i| (i * 167 + 13) as u8).collect();
+        for from in 0..9 {
+            for to in from..data.len() {
+                let part = &data[from..to];
+                let mut c = !0u32;
+                for &b in part {
+                    c ^= u32::from(b);
+                    for _ in 0..8 {
+                        c = (c >> 1) ^ (0xEDB8_8320 * (c & 1));
+                    }
+                }
+                assert_eq!(crc32(part), !c, "bytes {from}..{to}");
+            }
+        }
+    }
+
+    #[test]
+    fn crc32_table_entries_are_those_of_the_definition() {
+        for (zeros, table) in TABLES.iter().enumerate() {
+            for (byte, &entry) in (0u32..).zip(table) {
+                let mut c = byte;
+                for _ in 0..8 * (zeros + 1) {
+                    c = (c >> 1) ^ (0xEDB8_8320 * (c & 1));
+                }
+                assert_eq!(entry, c, "table {zeros}, byte {byte}");
+            }
+        }
     }
 
     /// A minimal one-entry archive with `comment` appended to its EOCD.

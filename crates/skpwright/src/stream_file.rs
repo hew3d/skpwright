@@ -2546,6 +2546,12 @@ impl File17 {
     }
 
     fn read_with(mut ar: Ar<'_>) -> R<(File17, Ar<'_>)> {
+        let read = Self::read_fields(&mut ar);
+        ar.settle();
+        Ok((read?, ar))
+    }
+
+    fn read_fields(ar: &mut Ar<'_>) -> R<File17> {
         let mut f = File17 {
             release: ar.release(),
             eight_bit: ar.eight_bit(),
@@ -2557,7 +2563,7 @@ impl File17 {
         ar.bytes(&mut f.guid)?;
         ar.str(&mut f.doc_name)?;
         ar.u32(&mut f.seed)?;
-        archive(&mut ar, &mut f)?;
+        archive(ar, &mut f)?;
         f.classes = ar.classes();
         f.high_bytes = ar.high_bytes();
         f.high_first = ar.high_first();
@@ -2591,7 +2597,7 @@ impl File17 {
             ar.grow::<u8>(ar.remaining())?;
             f.slack = ar.rest().to_vec();
         }
-        Ok((f, ar))
+        Ok(f)
     }
 
     /// The class schemas of the version map.
@@ -3390,6 +3396,54 @@ mod tests {
             (true, 2) => ("open", one_way),
             (true, 0) => ("closed", one_way),
             _ => ("other", one_way),
+        }
+    }
+
+    /// A whole file read at every limit around its cost, and cut short at
+    /// every length, gives what a reader gives that charges each field where
+    /// it reads it: the same result, message and work.
+    #[test]
+    fn a_read_charged_in_runs_stops_where_one_charged_by_field_does() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus/3");
+        let d = std::fs::read(root.join("box.skp")).unwrap();
+        let release = File17::release_of(&d).unwrap();
+        let read = |d: &[u8], work: u64, memory: u64, by_field: bool| {
+            let budget = crate::ReadOptions::new().work(work).memory(memory).budget();
+            let mut ar = Ar::collector(d, 0, release, &budget);
+            ar.set_eight_bit(crate::header::is_8bit(d));
+            let ar = if by_field { ar.unbatched() } else { ar };
+            let end = File17::read_with(ar)
+                .map(|_| ())
+                .map_err(|e| (e.kind(), e.to_string()));
+            (end, budget.used(), budget.spent())
+        };
+        let same = |d: &[u8], work: u64, memory: u64| {
+            let runs = read(d, work, memory, false);
+            assert_eq!(
+                runs,
+                read(d, work, memory, true),
+                "{} bytes, work {work}, memory {memory}",
+                d.len()
+            );
+            runs
+        };
+        let (end, (work, memory), _) = same(&d, u64::MAX, u64::MAX);
+        assert_eq!(end, Ok(()));
+        assert_eq!(same(&d, work, memory).0, Ok(()));
+        for (w, m) in [(work - 1, memory), (work, memory - 1)] {
+            let (end, _, spent) = same(&d, w, m);
+            assert_eq!(end.unwrap_err().0, crate::ErrorKind::Limit);
+            assert!(spent.is_some());
+        }
+        for w in (0..work).step_by(7) {
+            assert!(same(&d, w, u64::MAX).0.is_err());
+        }
+        for m in (0..memory).step_by(memory as usize / 500 + 1) {
+            assert!(same(&d, u64::MAX, m).0.is_err());
+        }
+        for cut in (0..d.len()).step_by(7) {
+            assert!(same(&d[..cut], u64::MAX, u64::MAX).0.is_err());
+            assert!(same(&d[..cut], cut as u64 / 2, u64::MAX).0.is_err());
         }
     }
 

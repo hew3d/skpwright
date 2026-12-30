@@ -205,14 +205,20 @@ pub(crate) struct Ar<'a> {
     /// Reading: the objects being read, outermost first.
     open: Vec<Frame>,
     rd: Option<&'a [u8]>,
+    /// Reading: the start of the file that the work left covers. A read
+    /// inside it is charged later ([`Ar::settle`]). Empty when writing.
+    covered: &'a [u8],
+    /// Reading: the offset up to which the bytes read are charged.
+    settled: usize,
     pos: usize,
     out: Vec<u8>,
     /// The last slot assigned (the map is 1-based).
     slots: u32,
     /// Reading: the class declared at a slot.
     class_at: HashMap<u32, &'static str>,
-    /// Reading: the class of the object at a slot.
-    object_at: HashMap<u32, &'static str>,
+    /// Reading: the class of the object at a slot, by slot; `None` where
+    /// the slot holds no object.
+    object_at: Vec<Option<&'static str>>,
     /// Writing: the slot a class was declared at.
     slot_of_class: HashMap<&'static str, u32>,
     /// Writing: the slot an object (by id) was written at.
@@ -232,7 +238,7 @@ pub(crate) struct Ar<'a> {
 }
 
 /// The memory one object read takes beside what its body holds: the
-/// object, its entries in the two maps kept of the slots, and, collected,
+/// object, its entries in what is kept of the slots, and, collected,
 /// its place in the store map.
 const OBJECT: usize = std::mem::size_of::<Obj>()
     + 2 * std::mem::size_of::<(u32, &'static str)>()
@@ -389,8 +395,10 @@ impl<'a> Ar<'a> {
         }
     }
 
-    /// Bytes read are charged to `budget` as work; an object, a list and a
-    /// string are charged as memory before they are allocated.
+    /// Bytes read are charged to `budget` as work, in runs. The caller calls
+    /// [`settle`](Self::settle) when the read ends, which charges the last
+    /// run; until then nothing else charges work to `budget`. An object, a
+    /// list and a string are charged as memory before they are allocated.
     pub fn reader(d: &'a [u8], pos: usize, release: Release, budget: &'a Budget) -> Ar<'a> {
         Ar {
             release,
@@ -402,11 +410,13 @@ impl<'a> Ar<'a> {
             collected: None,
             open: Vec::new(),
             rd: Some(d),
+            covered: budget.covered(d, pos),
+            settled: pos,
             pos,
             out: Vec::new(),
             slots: 0,
             class_at: HashMap::new(),
-            object_at: HashMap::new(),
+            object_at: Vec::new(),
             slot_of_class: HashMap::new(),
             slot_of_id: HashMap::new(),
             schemas: HashMap::new(),
@@ -428,11 +438,13 @@ impl<'a> Ar<'a> {
             collected: None,
             open: Vec::new(),
             rd: None,
+            covered: &[],
+            settled: 0,
             pos: 0,
             out: Vec::new(),
             slots: 0,
             class_at: HashMap::new(),
-            object_at: HashMap::new(),
+            object_at: Vec::new(),
             slot_of_class: HashMap::new(),
             slot_of_id: HashMap::new(),
             schemas: HashMap::new(),
@@ -445,29 +457,42 @@ impl<'a> Ar<'a> {
 
     /// Reading: take `n` units of work.
     #[inline]
-    fn charge(&self, n: usize) -> R {
-        match self.budget {
+    fn charge(&mut self, n: usize) -> R {
+        let taken = match self.budget {
             Some(b) => b.charge(n),
             None => Ok(()),
-        }
+        };
+        self.uncover_if_refused(taken)
     }
 
     /// Reading: take `bytes` of memory, before they are allocated.
     #[inline]
-    fn reserve(&self, bytes: usize) -> R {
-        match self.budget {
+    fn reserve(&mut self, bytes: usize) -> R {
+        let taken = match self.budget {
             Some(b) => b.reserve(bytes),
             None => Ok(()),
-        }
+        };
+        self.uncover_if_refused(taken)
     }
 
     /// Reading: take the memory of `n` more elements of a list, before
     /// they are added.
-    pub fn grow<T>(&self, n: usize) -> R {
-        match self.budget {
+    pub fn grow<T>(&mut self, n: usize) -> R {
+        let taken = match self.budget {
             Some(b) => b.reserve_of::<T>(n),
             None => Ok(()),
+        };
+        self.uncover_if_refused(taken)
+    }
+
+    /// A refused charge stops the budget, so nothing is covered after one:
+    /// each later read is charged where it is made, and refused.
+    #[inline]
+    fn uncover_if_refused(&mut self, taken: R) -> R {
+        if taken.is_err() {
+            self.covered = &[];
         }
+        taken
     }
 
     pub fn reading(&self) -> bool {
@@ -531,15 +556,42 @@ impl<'a> Ar<'a> {
 
     /// Reading: the class of the object a reference names.
     pub fn class_of(&self, slot: u32) -> Option<&'static str> {
-        self.object_at.get(&slot).copied()
+        self.object_at.get(slot as usize).copied().flatten()
     }
 
     // ---- primitives
 
+    /// Reading: charge the bytes read since the last charge. A read ends
+    /// with this, whether it succeeded or not.
+    pub fn settle(&mut self) {
+        if let Some(b) = self.budget {
+            b.settle(self.pos.saturating_sub(self.settled));
+        }
+        self.settled = self.pos;
+    }
+
     /// A fixed run of bytes.
+    ///
+    /// Inlined into every field method: a read that the work left covers is
+    /// one bounds check and a copy of a length known there.
+    #[inline(always)]
     pub fn bytes(&mut self, v: &mut [u8]) -> R {
+        let end = self.pos.saturating_add(v.len());
+        if let Some(held) = self.covered.get(self.pos..end) {
+            v.copy_from_slice(held);
+            self.pos = end;
+            return Ok(());
+        }
+        self.bytes_uncovered(v)
+    }
+
+    /// [`bytes`](Self::bytes) past what the work left covers, which is past
+    /// the work limit or past the end of the file; or writing.
+    #[inline(never)]
+    fn bytes_uncovered(&mut self, v: &mut [u8]) -> R {
         match self.rd {
             Some(d) => {
+                self.settle();
                 let held = self
                     .pos
                     .checked_add(v.len())
@@ -548,6 +600,7 @@ impl<'a> Ar<'a> {
                 self.charge(v.len())?;
                 v.copy_from_slice(held);
                 self.pos = self.pos.saturating_add(held.len());
+                self.settled = self.pos;
             }
             None => self.out.extend_from_slice(v),
         }
@@ -558,6 +611,7 @@ impl<'a> Ar<'a> {
     pub fn vec(&mut self, v: &mut Vec<u8>, n: usize) -> R {
         match self.rd {
             Some(d) => {
+                self.settle();
                 let held = self
                     .pos
                     .checked_add(n)
@@ -568,6 +622,7 @@ impl<'a> Ar<'a> {
                 v.clear();
                 v.extend_from_slice(held);
                 self.pos = self.pos.saturating_add(held.len());
+                self.settled = self.pos;
             }
             None => {
                 if v.len() != n {
@@ -935,7 +990,7 @@ impl<'a> Ar<'a> {
             }
         };
         let id = self.take_slot()?;
-        self.object_at.insert(id, class);
+        self.note_object(id, class)?;
         let body = Body::new(class)
             .ok_or_else(|| Error::damaged(format!("no layout for class {class} at {at:#x}")))?;
         self.reserve(OBJECT.saturating_add(body.boxed()))?;
@@ -956,6 +1011,19 @@ impl<'a> Ar<'a> {
             });
         }
         Ok(Some(Box::new(Obj { id, body })))
+    }
+
+    /// Note the class of the object at slot `id`, the last one assigned.
+    fn note_object(&mut self, id: u32, class: &'static str) -> R {
+        // Slots are dense, and each costs bytes of the file.
+        let at = id as usize;
+        let more = at.saturating_add(1).saturating_sub(self.object_at.len());
+        self.object_at
+            .try_reserve(more)
+            .map_err(|_| Error::damaged(crate::carchive::OUT_OF_MEMORY.into()))?;
+        self.object_at.resize(at, None);
+        self.object_at.push(Some(class));
+        Ok(())
     }
 
     /// End an object whose layout gave `read`: what a pointer to it is.
@@ -1003,7 +1071,7 @@ impl<'a> Ar<'a> {
     }
 
     fn back_ref(&self, slot: u32, at: usize) -> R<Ptr> {
-        if !self.object_at.contains_key(&slot) {
+        if self.class_of(slot).is_none() {
             return damaged(format!(
                 "back-reference to slot {slot} at {at:#x} names no object"
             ));
@@ -1203,5 +1271,175 @@ impl<'a> Ar<'a> {
         }
         self.out.extend_from_slice(&[0, 0]);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Ar<'_> {
+    /// Nothing is covered, so every read is charged where it is made: the
+    /// reference for a read that charges in runs.
+    pub(crate) fn unbatched(mut self) -> Self {
+        self.covered = &[];
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ErrorKind, ReadOptions};
+
+    const FILE: [u8; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+
+    /// A budget with `left` units of work left of `left + 100`.
+    fn budget(left: u64) -> Budget {
+        let budget = ReadOptions::new().work(left + 100).budget();
+        budget.charge(100).unwrap();
+        budget
+    }
+
+    fn reader<'a>(d: &'a [u8], pos: usize, budget: &'a Budget) -> Ar<'a> {
+        Ar::reader(d, pos, Release::R2017, budget)
+    }
+
+    /// Read fields of these lengths, the ones of 100 and more by `vec`.
+    fn fields(ar: &mut Ar<'_>, lengths: &[usize]) -> R<Vec<u8>> {
+        let mut read = Vec::new();
+        for &n in lengths {
+            let mut v = vec![0; n % 100];
+            if n < 100 {
+                ar.bytes(&mut v)?;
+            } else {
+                ar.vec(&mut v, n % 100)?;
+            }
+            read.extend(v);
+        }
+        Ok(read)
+    }
+
+    #[test]
+    fn a_read_passes_at_its_cost_and_is_refused_one_unit_under() {
+        for lengths in [&[4, 8, 2][..], &[4, 108, 2], &[4, 8, 102], &[114], &[14]] {
+            let enough = budget(14);
+            let mut ar = reader(&FILE, 0, &enough);
+            assert_eq!(fields(&mut ar, lengths).unwrap(), &FILE[..14]);
+            ar.settle();
+            assert_eq!(enough.used().0, 114, "{lengths:?}");
+            assert!(enough.check().is_ok());
+
+            let short = budget(13);
+            let mut ar = reader(&FILE, 0, &short);
+            let refused = fields(&mut ar, lengths).unwrap_err();
+            assert_eq!(refused.kind(), ErrorKind::Limit, "{lengths:?}");
+            assert!(refused
+                .to_string()
+                .contains("the read passed its work limit of 113 units"));
+            ar.settle();
+            // The field refused is not charged, and those before it are.
+            let last = lengths.last().unwrap() % 100;
+            assert_eq!(short.used().0, 114 - last as u64, "{lengths:?}");
+            assert_eq!(short.spent(), Some(crate::budget::Which::Work));
+        }
+    }
+
+    #[test]
+    fn a_reader_that_starts_inside_the_file_is_covered_from_there() {
+        let b = budget(4);
+        let mut ar = reader(&FILE, 10, &b);
+        assert_eq!(fields(&mut ar, &[2, 2]).unwrap(), &FILE[10..14]);
+        assert_eq!(fields(&mut ar, &[1]).unwrap_err().kind(), ErrorKind::Limit);
+        ar.settle();
+        assert_eq!(b.used().0, 104);
+    }
+
+    #[test]
+    fn a_read_past_the_end_is_truncated_and_not_a_limit() {
+        // Whatever is left: more than the file, its length, or less.
+        for left in [100, 16, 14] {
+            for lengths in [&[4, 10, 4][..], &[4, 10, 104]] {
+                let b = budget(left);
+                let mut ar = reader(&FILE, 0, &b);
+                let e = fields(&mut ar, lengths).unwrap_err();
+                assert_eq!(e.kind(), ErrorKind::Truncated, "{left} {lengths:?}");
+                assert!(e.to_string().contains("stream ends at 0xe"), "{e}");
+                ar.settle();
+                assert_eq!(b.used().0, 114, "{left} {lengths:?}");
+                assert!(b.check().is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn settling_twice_charges_once() {
+        let b = budget(16);
+        let mut ar = reader(&FILE, 0, &b);
+        fields(&mut ar, &[4]).unwrap();
+        ar.settle();
+        ar.settle();
+        assert_eq!(b.used().0, 104);
+        fields(&mut ar, &[2, 103, 1]).unwrap();
+        ar.settle();
+        assert_eq!(b.used().0, 110);
+    }
+
+    #[test]
+    fn work_done_before_a_memory_stop_is_counted() {
+        let b = ReadOptions::new().work(16).memory(3).budget();
+        let mut ar = reader(&FILE, 0, &b);
+        fields(&mut ar, &[6]).unwrap();
+        let e = ar.grow::<u32>(1).unwrap_err();
+        ar.settle();
+        assert_eq!(b.used(), (6, 0));
+        assert_eq!(b.check().unwrap_err().to_string(), e.to_string());
+    }
+
+    #[test]
+    fn no_read_passes_after_a_refused_charge() {
+        type Refuse = fn(&mut Ar<'_>) -> Error;
+        // The memory of a list, the memory of a byte run, and work.
+        let cases: [(u64, u64, Refuse); 3] = [
+            (16, 3, |ar| ar.grow::<u32>(1).unwrap_err()),
+            (16, 3, |ar| ar.vec(&mut Vec::new(), 4).unwrap_err()),
+            (8, 100, |ar| ar.bytes(&mut [0; 4]).unwrap_err()),
+        ];
+        for (work, memory, refuse) in cases {
+            let b = ReadOptions::new().work(work).memory(memory).budget();
+            let mut ar = reader(&FILE, 0, &b);
+            fields(&mut ar, &[6]).unwrap();
+            let stop = refuse(&mut ar).to_string();
+            ar.settle();
+            let used = b.used();
+            let e = fields(&mut ar, &[1]).unwrap_err();
+            assert_eq!(e.to_string(), stop);
+            ar.settle();
+            assert_eq!(b.used(), used, "{stop}");
+        }
+    }
+
+    #[test]
+    fn a_reader_on_a_spent_budget_is_covered_nowhere() {
+        // Stopped for memory, with all of the work left.
+        let b = ReadOptions::new().work(16).memory(3).budget();
+        let stop = b.reserve(4).unwrap_err().to_string();
+        assert!(b.covered(&FILE, 0).is_empty());
+        let mut ar = reader(&FILE, 0, &b);
+        assert_eq!(fields(&mut ar, &[1]).unwrap_err().to_string(), stop);
+        ar.settle();
+        assert_eq!(b.used(), (0, 0));
+    }
+
+    #[test]
+    fn a_slot_names_an_object_only_where_one_was_read() {
+        let b = Budget::unlimited();
+        let mut ar = reader(&FILE, 0, &b);
+        ar.note_object(2, "CEdge").unwrap();
+        ar.note_object(3, "CFace").unwrap();
+        ar.note_object(5, "CEdge").unwrap();
+        let classes: Vec<_> = (0..7).map(|slot| ar.class_of(slot)).collect();
+        let (edge, face) = (Some("CEdge"), Some("CFace"));
+        assert_eq!(classes, [None, None, edge, face, None, edge, None]);
+        assert_eq!(ar.class_of(u32::MAX), None);
+        assert!(ar.back_ref(3, 0).is_ok());
+        assert!(ar.back_ref(4, 0).is_err());
     }
 }

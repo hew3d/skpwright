@@ -238,6 +238,30 @@ impl Budget {
         Err(self.stop(Which::Work))
     }
 
+    /// The start of `d` that a reader at `pos` may read before the work
+    /// limit is looked at again, at one unit a byte. It holds while nothing
+    /// else is charged to this budget; what was read of it is counted with
+    /// [`settle`](Self::settle).
+    pub(crate) fn covered<'d>(&self, d: &'d [u8], pos: usize) -> &'d [u8] {
+        let left = match self.spent.get() {
+            None => self.work.limit.saturating_sub(self.work.used.get()),
+            Some(_) => return &[],
+        };
+        let left = usize::try_from(left).unwrap_or(usize::MAX);
+        d.get(..pos.saturating_add(left)).unwrap_or(d)
+    }
+
+    /// Count `units` of work done inside what [`covered`](Self::covered)
+    /// gave. They fit the limit, so nothing is refused, and they count
+    /// after a stop too: they were done before it.
+    pub(crate) fn settle(&self, units: usize) {
+        let units = units as u64;
+        debug_assert!(self.work.has(units), "settled work passes the limit");
+        self.work
+            .used
+            .set(self.work.used.get().saturating_add(units));
+    }
+
     /// Take `bytes` of memory, before they are allocated.
     #[inline]
     pub(crate) fn reserve(&self, bytes: usize) -> Result<(), Error> {
