@@ -1,5 +1,7 @@
-//! Deterministic mutation-fuzz smoke test: damaged files may be refused but
-//! must never panic any public entry point that takes bytes.
+//! The hostile inputs through the bodies the fuzz targets share
+//! ([`hostile`]), on the pinned toolchain: every committed file, mutations of
+//! some of them, the kept finds and the generated inputs. A file may be
+//! refused; nothing may panic.
 
 // The bodies the fuzz targets share, declared here so that the ordinary
 // checks compile and lint them.
@@ -17,10 +19,18 @@ mod expect;
 #[path = "hostile/generate.rs"]
 mod generate;
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
+#[cfg(feature = "unstable")]
+use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
+    sync::Mutex,
+    time::Duration,
+};
 
+#[cfg(feature = "unstable")]
 struct Rng(u64);
+#[cfg(feature = "unstable")]
 impl Rng {
     fn next(&mut self) -> u64 {
         let mut x = self.0;
@@ -35,29 +45,158 @@ impl Rng {
     }
 }
 
+/// Run `body` on `input` on the bodies' small stack; a panic is reported as
+/// `what`.
+#[cfg(feature = "unstable")]
+fn run(what: &str, input: &[u8], body: fn(&[u8])) -> Option<String> {
+    catch_unwind(AssertUnwindSafe(|| hostile::on_small_stack(input, body)))
+        .err()
+        .map(|_| format!("panic in {what}"))
+}
+
+/// The input that stands for `file` as it is: framing byte 0, then the file.
+#[cfg(feature = "unstable")]
+fn unframed(file: &[u8]) -> Vec<u8> {
+    let mut input = vec![0];
+    input.extend(file);
+    input
+}
+
+/// Run `case` on each item, a few at a time, and fail with what they report.
+#[cfg(feature = "unstable")]
+fn check_all<T: Sync>(items: &[T], case: impl Fn(&T) -> Vec<String> + Sync) {
+    let next = AtomicUsize::new(0);
+    let failures = Mutex::new(Vec::new());
+    // Each body may hold 256 MiB, and the other tests run beside this one.
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let found = case(item);
+                    failures.lock().expect("no panic").extend(found);
+                }
+            });
+        }
+    });
+    let failures = failures.into_inner().expect("no panic");
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[cfg(feature = "unstable")]
+fn hostile_files() -> Vec<PathBuf> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/hostile");
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .expect("the directory")
+        .map(|e| e.expect("an entry").path())
+        .filter(|p| p.extension().is_some_and(|x| x == "bin"))
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[cfg(feature = "unstable")]
+fn file_name(path: &Path) -> String {
+    let name = path.file_name().expect("a name");
+    name.to_string_lossy().into_owned()
+}
+
+/// How long one find may take through its body: the fuzz runs' timeout.
+#[cfg(feature = "unstable")]
+const FIND_TIME: Duration = Duration::from_secs(25);
+
 /// Each find kept under `tests/data/hostile/`, named `<target>-<hex>.bin`,
-/// runs through the body of its target. The `gen-*` files there are generated
-/// inputs, not finds.
+/// runs through the body of its target, within [`FIND_TIME`].
 #[cfg(feature = "unstable")]
 #[test]
 fn finds_replay() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/hostile");
-    for entry in std::fs::read_dir(dir).expect("the directory") {
-        let path = entry.expect("an entry").path();
-        let name = path.file_name().expect("a name").to_string_lossy();
-        if name.starts_with("gen-") || !name.ends_with(".bin") {
-            continue;
-        }
+    let finds: Vec<_> = hostile_files()
+        .into_iter()
+        .filter(|p| !file_name(p).starts_with("gen-"))
+        .collect();
+    assert!(!finds.is_empty(), "no find file");
+    for path in finds {
+        let name = file_name(&path);
         let body: fn(&[u8]) = match name.split_once('-').map(|(target, _)| target) {
             Some("parse") => hostile::parse,
             Some("roundtrip") => hostile::roundtrip,
             Some("use") => hostile::use_model,
             Some("edit") => hostile::edit,
+            Some("json") => hostile::json,
             _ => panic!("{name}: not named <target>-<hex>.bin"),
         };
         println!("replaying {name}");
-        hostile::on_small_stack(&std::fs::read(&path).expect("the find"), body);
+        let input = std::fs::read(&path).expect("the find");
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            hostile::on_small_stack(&input, body);
+            let _ = done.send(());
+        });
+        wait.recv_timeout(FIND_TIME)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
+}
+
+/// The generated files under `tests/data/hostile/` are files, not the inputs
+/// of one target, so each runs through every body that reads a file.
+#[cfg(feature = "unstable")]
+#[test]
+fn generated_files_run_through_the_bodies() {
+    let files: Vec<_> = hostile_files()
+        .into_iter()
+        .filter(|p| file_name(p).starts_with("gen-"))
+        .collect();
+    assert!(!files.is_empty(), "no generated file");
+    check_all(&files, |path| {
+        let input = unframed(&std::fs::read(path).expect("the file"));
+        let name = file_name(path);
+        [
+            ("parse", hostile::parse as fn(&[u8])),
+            ("roundtrip", hostile::roundtrip),
+            ("use", hostile::use_model),
+        ]
+        .into_iter()
+        .filter_map(|(target, body)| run(&format!("{target} of {name}"), &input, body))
+        .collect()
+    });
+}
+
+/// The `.skp` files in `dir` and below.
+#[cfg(feature = "unstable")]
+fn skp_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("a directory") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            skp_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "skp") {
+            out.push(path);
+        }
+    }
+}
+
+#[cfg(feature = "unstable")]
+#[test]
+fn every_committed_file_runs_through_parse() {
+    let mut files = Vec::new();
+    for root in ["corpus", "probes"] {
+        let before = files.len();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(root);
+        skp_files(&dir, &mut files);
+        assert!(files.len() > before, "no file under {root}/");
+    }
+    check_all(&files, |path| {
+        let input = unframed(&std::fs::read(path).expect("the file"));
+        run(&path.display().to_string(), &input, hostile::parse)
+            .into_iter()
+            .collect()
+    });
 }
 
 /// Framing byte 2 reaches the readers of the hatch pattern and environment
@@ -99,10 +238,12 @@ fn framing_reaches_hatch_and_environment_xml() {
     }
 }
 
+#[cfg(feature = "unstable")]
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
 }
 
+#[cfg(feature = "unstable")]
 fn samples() -> Vec<(String, Vec<u8>)> {
     let root = corpus_dir();
     let mut names: Vec<String> = ["3", "4", "5", "6", "7", "8"]
@@ -148,42 +289,7 @@ fn samples() -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-/// Every public bytes entry point; a panic is reported with its name.
-fn exercise(d: &[u8], with_records: bool) -> Result<(), String> {
-    fn run<T>(name: &str, f: impl FnOnce() -> T) -> Result<(), String> {
-        catch_unwind(AssertUnwindSafe(|| {
-            let _ = f();
-        }))
-        .map_err(|_| format!("panic in {name}"))
-    }
-    run("Model::parse", || {
-        if let Ok(m) = skpwright::unstable::raw::RawModel::parse(d) {
-            let _ = m.to_json();
-            let _ = m.mesh_json();
-        }
-    })?;
-    run("verify", || skpwright::verify(d))?;
-    // Rendering the record dump takes ~0.1 s per stream file, so it runs
-    // on a subset of the mutations.
-    if with_records {
-        run("records", || skpwright::unstable::records(d))?;
-    }
-    run("header_info", || skpwright::unstable::header_info(d))?;
-    run("StreamDocument::open", || {
-        if let Ok(doc) = skpwright::unstable::StreamDocument::open(d) {
-            let _ = doc.verify();
-            let _ = doc.model();
-        }
-    })?;
-    run("Document::open", || {
-        if let Ok(mut doc) = skpwright::unstable::ArchiveDocument::open(d) {
-            let _ = doc.verify(d);
-            let _ = doc.model();
-            let _ = doc.tree();
-        }
-    })
-}
-
+#[cfg(feature = "unstable")]
 fn mutate(rng: &mut Rng, src: &[u8]) -> (String, Vec<u8>) {
     let mut d = src.to_vec();
     match rng.below(3) {
@@ -208,27 +314,38 @@ fn mutate(rng: &mut Rng, src: &[u8]) -> (String, Vec<u8>) {
     }
 }
 
+#[cfg(feature = "unstable")]
 #[test]
 fn mutated_corpus_files_never_panic() {
-    let mut failures = Vec::new();
+    const MUTATIONS: usize = 300;
+    const PART: usize = 25;
     let samples = samples();
     assert_eq!(samples.len(), 23, "corpus samples missing");
-    for (name, src) in &samples {
+    // Each sample's mutations in parts, so that one slow sample does not
+    // run on a single thread.
+    let parts: Vec<_> = samples
+        .iter()
+        .flat_map(|sample| (0..MUTATIONS).step_by(PART).map(move |from| (sample, from)))
+        .collect();
+    check_all(&parts, |&((name, src), from)| {
+        let mut failures = Vec::new();
+        let mut both = |what: &str, file: &[u8]| {
+            let input = unframed(file);
+            failures.extend(run(&format!("parse of {what}"), &input, hostile::parse));
+            failures.extend(run(&format!("use of {what}"), &input, hostile::use_model));
+        };
+        if from == 0 {
+            both(&format!("{name} unmutated"), src);
+        }
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ src.len() as u64);
-        exercise(src, true).unwrap_or_else(|e| failures.push(format!("{name} unmutated: {e}")));
-        for k in 0..300 {
+        for k in 0..from + PART {
             let (what, d) = mutate(&mut rng, src);
-            if let Err(e) = exercise(&d, k % 25 == 0) {
-                failures.push(format!("{name}: {what}: {e}"));
+            if k >= from {
+                both(&format!("{name}: {what}"), &d);
             }
         }
-    }
-    assert!(
-        failures.is_empty(),
-        "{} panics:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
+        failures
+    });
 }
 
 /// The input of the `json` body for a document as written: its text without
