@@ -193,23 +193,20 @@ impl Model {
         Ok(written.notes)
     }
 
-    /// The model as JSON text.
-    ///
-    /// For a model changed through the API, or made by [`new`](Self::new),
-    /// this is the JSON of the model written for [`Release::LATEST`] and
-    /// read back, so it shows what the file holds; the cost is a write and
-    /// a read. If that write fails, or the read would pass the model's
-    /// [`limits`](Self::limits), it is the JSON of the model as it stands.
-    pub fn to_json(&self) -> String {
+    /// The JSON the frozen reference parser and the older tests compare: the
+    /// raw model as its fields stand, a changed one written for
+    /// [`Release::LATEST`] and read back.
+    #[cfg(any(test, feature = "unstable"))]
+    pub(crate) fn oracle_json(&self) -> String {
         let written = self.as_written(&self.limits.budget());
         let written = written.ok().flatten();
         written.as_ref().unwrap_or(&self.raw).to_json()
     }
 
     /// The meshes of the model and the placements that compose them, as
-    /// JSON text. A changed model is written and read back as for
-    /// [`to_json`](Self::to_json), but a write or a read that fails is the
-    /// error.
+    /// JSON text. A changed model is written for [`Release::LATEST`] and read
+    /// back, so the text shows what the file holds; a write or a read that
+    /// fails is the error.
     ///
     /// The text grows with the placements, and a small file can make any
     /// number of them. Reading back, expanding the placements and the text
@@ -392,21 +389,21 @@ mod tests {
             assert_eq!(names, ["Layer0"]);
             assert!(!back.read_in_part());
         }
-        assert!(m.to_json().contains("\"version\":\"{27."));
+        assert!(m.oracle_json().contains("\"version\":\"{27."));
     }
 
     #[test]
     fn the_json_of_an_unchanged_model_is_the_raw_json() {
         for name in ["2017/box.skp", "2026/box.skp"] {
             let mut m = Model::parse(&corpus(name)).unwrap();
-            assert_eq!(m.to_json(), m.raw.to_json());
+            assert_eq!(m.oracle_json(), m.raw.to_json());
             assert_eq!(m.mesh_json().unwrap(), m.raw.mesh_json().unwrap());
             let same = m.thumbnail().map(<[u8]>::to_vec);
             m.set_thumbnail(same).unwrap();
             assert!(!m.changed, "{name}: the value given is the one held");
             m.set_preview(Some(vec![1])).unwrap();
             assert!(m.changed);
-            assert!(m.to_json().contains("\"version\":\"{27."), "{name}");
+            assert!(m.oracle_json().contains("\"version\":\"{27."), "{name}");
         }
     }
 }

@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use super::{Carried, OpaqueField, OpaqueValue, Print};
 use crate::entity_order::Listed;
+use crate::pack::{pack_newtype, pack_struct};
 use crate::{Error, Mesh, MeshFace, Model, RawModel};
 
 /// Which of the faces read with loop uses kept for it a face is, if any.
@@ -38,6 +39,11 @@ impl std::fmt::Debug for HeldLoops {
 }
 
 impl HeldLoops {
+    /// Whether the face was read with uses.
+    pub(crate) fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// The number of `face`, if it is a face read with uses.
     fn of(face: &MeshFace) -> Option<u32> {
         face.held.0.filter(|r| r.pid == face.pid).map(|r| r.face)
@@ -805,6 +811,18 @@ impl Model {
         out
     }
 }
+
+pack_newtype!(HeldLoops);
+pack_struct!(Read { face, pid });
+pack_struct!(LoopUses {
+    ring,
+    against,
+    open,
+    loops,
+    uses
+});
+pack_struct!(HeldUse { edge, nth, dir });
+pack_struct!(EdgeName { pid, ends });
 
 #[cfg(test)]
 mod tests {

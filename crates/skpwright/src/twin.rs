@@ -86,6 +86,11 @@ impl<T: Length> Twin<T> {
         }
     }
 
+    /// The inches and the meters they were stored as.
+    pub(crate) fn held(&self) -> Option<(T, T)> {
+        self.held
+    }
+
     /// The inches, when `meters` are still those they were stored with.
     pub(crate) fn current(&self, meters: &T) -> Option<T> {
         self.held
@@ -123,6 +128,16 @@ impl PointTwins {
                 .map(|(i, m)| Twin::new(*i, *m))
                 .collect(),
         )
+    }
+
+    /// The pairs of inches and meters.
+    pub(crate) fn held(&self) -> Vec<Option<([f64; 3], [f64; 3])>> {
+        self.0.iter().map(Twin::held).collect()
+    }
+
+    /// The twins of pairs that [`held`](Self::held) gave.
+    pub(crate) fn from_held(held: Vec<Option<([f64; 3], [f64; 3])>>) -> PointTwins {
+        PointTwins(held.into_iter().map(|held| Twin { held }).collect())
     }
 
     /// The inches of the list that holds `meters`.
@@ -188,6 +203,11 @@ impl Direction {
         Direction {
             held: Some((direction, eye_m, target_m)),
         }
+    }
+
+    /// The direction, and the eye and target read with it.
+    pub(crate) fn held(&self) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
+        self.held
     }
 
     /// The direction, when `eye_m` and `target_m` are those read with it.

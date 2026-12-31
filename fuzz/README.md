@@ -1,15 +1,33 @@
 # Fuzzing
 
-Four [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) targets.
+Five [cargo-fuzz](https://rust-fuzz.github.io/book/cargo-fuzz.html) targets.
 Their bodies are in `crates/skpwright/tests/hostile/mod.rs`, which also says
-how the first input byte frames a file.
+how the first input byte frames a file for `parse`, `roundtrip` and `use`.
 
 - `parse`: every bytes entry point.
 - `roundtrip`: parse, write at the model's release and the latest, parse again.
 - `use`: parse, then every read-side call.
 - `edit`: edit a model as the input says, then write and read it.
+- `json`: load a JSON document, then every read-side call.
 
 The package is its own workspace root, outside the main workspace.
+
+An input of `json` is the JSON text, or the text, one 0 byte and the packed
+values of a carried section. For the second form
+`unstable::document_with_section` seals the values with this build's print
+and the document's roster, so the load restores them and does not ignore
+them. The loader's checks are unchanged.
+
+The seeds of `json` are what the CLI's `json` command prints for the seed
+files: a `.json` seed, and beside it a `.section` seed in the second form.
+Build the CLI before the seeds, or the script leaves them out:
+
+```sh
+cargo build --release -p skpwright-cli
+```
+
+The packed values are those of the build that printed them. After a change
+of build, run `tools/fuzz_seeds.py` again before a campaign.
 
 The toolchain and cargo-fuzz are pinned. The default toolchain stays as
 `rust-toolchain.toml` says.

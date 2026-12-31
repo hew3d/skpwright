@@ -3,8 +3,31 @@
 //! type stubs are `python/skpwright/__init__.pyi`.
 //!
 //! File I/O, parsing, serializing and converting run with the interpreter
-//! detached (the GIL released). `Model` is immutable, so one may be used
-//! from several threads.
+//! detached (the GIL released). Calls that read a `Model` may overlap, on
+//! one thread or several; a call that changes one while another call on it
+//! runs raises `RuntimeError`.
+//!
+//! What is here is what came before the table of the API: the module, `open`,
+//! `inspect`, `convert`, `FileInfo` and the members of `Model` that have their
+//! own forms. The other calls are generated into `generated/`, over what
+//! `support` holds.
+
+mod generated {
+    #[allow(clippy::too_many_arguments, clippy::redundant_closure_call)]
+    // The emitter writes each call the same way, whatever its value needs.
+    #[allow(
+        clippy::manual_map,
+        clippy::needless_borrow,
+        clippy::needless_question_mark,
+        clippy::redundant_closure,
+        clippy::useless_asref,
+        clippy::useless_conversion
+    )]
+    pub(crate) mod calls;
+    #[allow(dead_code)]
+    pub(crate) mod values;
+}
+mod support;
 
 use std::io::{self, Write as _};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -15,7 +38,10 @@ use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
 use pyo3::types::{PyBytes, PyTuple};
 use pyo3::IntoPyObjectExt;
-use skpwright::{Container, Release};
+use skpwright::{Container, ErrorKind, ReadOptions, Release};
+
+use generated::values::{At, Failure as Refusal, FromJson};
+use support::{from_py, library_error, raise, Fail, PLAIN};
 
 pyo3::create_exception!(
     skpwright,
@@ -29,23 +55,18 @@ const NOT_SKETCHUP: &str = "not a SketchUp file";
 /// A failure inside a detached section, turned into a Python exception
 /// once the interpreter is attached again.
 enum Failure {
-    Library(String),
+    Library(Refusal),
     Io(io::Error, PathBuf),
 }
 
 impl From<skpwright::Error> for Failure {
     fn from(e: skpwright::Error) -> Failure {
-        Failure::Library(e.to_string())
+        Failure::Library(e.into())
     }
 }
 
-impl From<Failure> for PyErr {
-    fn from(failure: Failure) -> PyErr {
-        match failure {
-            Failure::Library(message) => Error::new_err(message),
-            Failure::Io(e, path) => os_error(e, path),
-        }
-    }
+fn not_sketchup() -> Failure {
+    Failure::Library(Refusal::new(ErrorKind::NotSketchUp, NOT_SKETCHUP))
 }
 
 /// The `OSError` subclass for `e`, naming the path. On Unix it carries
@@ -74,14 +95,29 @@ where
     F: Send + FnOnce() -> Result<T, Failure>,
     T: Send,
 {
-    py.detach(|| {
-        catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
-            Err(Failure::Library(
-                "internal error: the library panicked".into(),
-            ))
-        })
+    match py.detach(|| catch_unwind(AssertUnwindSafe(f))) {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(Failure::Library(failure))) => Err(raise(py, failure)),
+        Ok(Err(Failure::Io(e, path))) => Err(os_error(e, path)),
+        Err(_) => Err(library_error(
+            py,
+            ErrorKind::Internal,
+            "internal error: the library panicked",
+        )),
+    }
+}
+
+/// The limits of a read: the dict `{"work": ..., "memory": ...}`, or the
+/// defaults.
+fn read_options(py: Python<'_>, options: Option<&Bound<'_, PyAny>>) -> PyResult<ReadOptions> {
+    support::call(py, || match options {
+        None => Ok(ReadOptions::new()),
+        Some(x) => {
+            let at = &At::Argument("options");
+            let value = from_py(x, &PLAIN, at)?;
+            Ok::<_, Fail>(ReadOptions::take(&value, at)?)
+        }
     })
-    .map_err(PyErr::from)
 }
 
 /// A `str | os.PathLike | bytes` argument: `bytes` is file content,
@@ -120,16 +156,15 @@ impl Source {
 #[pyclass(module = "skpwright", frozen, get_all)]
 #[derive(Clone)]
 struct FileInfo {
-    /// `"stream"` or `"archive"`.
-    container: &'static str,
+    /// `"stream"` or `"archive"`; `None` for a model not read from a file.
+    container: Option<&'static str>,
     /// The release the file names itself as, if it is a known one.
     target: Option<&'static str>,
     /// The file's version string.
-    version: String,
+    version: Option<String>,
     /// The model revision; the archive container only.
     revision: Option<u16>,
 }
-
 #[pymethods]
 impl FileInfo {
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -156,38 +191,37 @@ impl FileInfo {
         release: Option<Release>,
         version: String,
         revision: Option<u16>,
-    ) -> Result<Self, Failure> {
-        let name = match container {
-            Container::Stream => "stream",
-            Container::Archive => "archive",
-            _ => return Err(Failure::Library(NOT_SKETCHUP.into())),
+    ) -> Self {
+        let container = match container {
+            Container::Stream => Some("stream"),
+            Container::Archive => Some("archive"),
+            _ => None,
         };
-        Ok(FileInfo {
-            container: name,
+        FileInfo {
+            container,
             target: release.map(Release::name),
-            version,
+            version: (!version.is_empty()).then_some(version),
             revision,
-        })
+        }
     }
 
     /// The identification of a file's bytes, without building a model.
-    fn of_bytes(bytes: &[u8]) -> Result<Self, Failure> {
-        match skpwright::inspect(bytes) {
-            Ok(found) => FileInfo::new(
+    fn of_bytes(bytes: &[u8], options: &ReadOptions) -> Result<Self, Failure> {
+        match skpwright::inspect_with(bytes, options) {
+            Ok(found) if found.container != Container::Unknown => Ok(FileInfo::new(
                 found.container,
                 found.release,
                 found.version,
                 found.revision,
-            ),
-            Err(e) if e.kind() == skpwright::ErrorKind::NotSketchUp => {
-                Err(Failure::Library(NOT_SKETCHUP.into()))
-            }
+            )),
+            Ok(_) => Err(not_sketchup()),
+            Err(e) if e.kind() == ErrorKind::NotSketchUp => Err(not_sketchup()),
             Err(e) => Err(e.into()),
         }
     }
 
-    /// The same identification, taken from a parsed model.
-    fn of_model(model: &skpwright::Model) -> Result<Self, Failure> {
+    /// The same identification, taken from a model.
+    fn of_model(model: &skpwright::Model) -> Self {
         // A model of a revision newer than the library knows is read as
         // the newest known; the diagnostic keeps the file's own number.
         let newer = model.diagnostics().iter().find_map(|d| match d {
@@ -203,21 +237,19 @@ impl FileInfo {
     }
 }
 
-/// A parsed file.
-#[pyclass(module = "skpwright", frozen)]
-struct Model {
-    model: skpwright::Model,
-    info: FileInfo,
+/// A SketchUp model: parsed from a file, loaded from JSON or built in code.
+#[pyclass(module = "skpwright")]
+pub(crate) struct Model {
+    pub(crate) model: skpwright::Model,
 }
 
 impl Model {
-    fn parse(bytes: &[u8]) -> Result<Model, Failure> {
+    fn parse(bytes: &[u8], options: &ReadOptions) -> Result<Model, Failure> {
         if skpwright::detect_container(bytes) == Container::Unknown {
-            return Err(Failure::Library(NOT_SKETCHUP.into()));
+            return Err(not_sketchup());
         }
-        let model = skpwright::Model::parse(bytes)?;
-        let info = FileInfo::of_model(&model)?;
-        Ok(Model { model, info })
+        let model = skpwright::Model::parse_with(bytes, options)?;
+        Ok(Model { model })
     }
 }
 
@@ -257,7 +289,7 @@ fn write(dest: &Path, bytes: &[u8], force: bool) -> Result<(), Failure> {
 impl Model {
     #[getter]
     fn info(&self) -> FileInfo {
-        self.info.clone()
+        FileInfo::of_model(&self.model)
     }
 
     /// The name of the release the model is written for by default.
@@ -274,6 +306,12 @@ impl Model {
 
     fn to_json(&self, py: Python<'_>) -> PyResult<String> {
         detached(py, || Ok(self.model.to_json()))
+    }
+
+    /// `to_json` as UTF-8 bytes.
+    fn to_json_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let text = detached(py, || Ok(self.model.to_json()))?;
+        Ok(PyBytes::new(py, text.as_bytes()))
     }
 
     fn mesh_json(&self, py: Python<'_>) -> PyResult<String> {
@@ -314,14 +352,26 @@ fn note_texts(notes: &[skpwright::Note]) -> Vec<String> {
 
 /// Parse a file, given as a path or as its bytes.
 #[pyfunction]
-fn open(py: Python<'_>, source: Source) -> PyResult<Model> {
-    detached(py, || source.with_bytes(Model::parse))
+#[pyo3(signature = (source, options = None))]
+fn open(py: Python<'_>, source: Source, options: Option<Bound<'_, PyAny>>) -> PyResult<Model> {
+    let options = read_options(py, options.as_ref())?;
+    detached(py, || {
+        source.with_bytes(|bytes| Model::parse(bytes, &options))
+    })
 }
 
 /// Identify a file without building a model.
 #[pyfunction]
-fn inspect(py: Python<'_>, source: Source) -> PyResult<FileInfo> {
-    detached(py, || source.with_bytes(FileInfo::of_bytes))
+#[pyo3(signature = (source, options = None))]
+fn inspect(
+    py: Python<'_>,
+    source: Source,
+    options: Option<Bound<'_, PyAny>>,
+) -> PyResult<FileInfo> {
+    let options = read_options(py, options.as_ref())?;
+    detached(py, || {
+        source.with_bytes(|bytes| FileInfo::of_bytes(bytes, &options))
+    })
 }
 
 /// Write `source` to `dest` for the release `to`; the notes.
@@ -337,7 +387,7 @@ fn convert(
     let target = target(to)?;
     check_dest(&dest, force)?;
     detached(py, || {
-        let model = source.with_bytes(Model::parse)?;
+        let model = source.with_bytes(|bytes| Model::parse(bytes, &ReadOptions::new()))?;
         let written = model.model.to_bytes(&write_options(target))?;
         write(&dest, &written.bytes, force)?;
         Ok(note_texts(&written.notes))
@@ -358,5 +408,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(open, m)?)?;
     m.add_function(wrap_pyfunction!(inspect, m)?)?;
     m.add_function(wrap_pyfunction!(convert, m)?)?;
+    generated::calls::register(m)?;
     Ok(())
 }

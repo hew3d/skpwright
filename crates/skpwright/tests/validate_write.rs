@@ -277,5 +277,8 @@ fn the_raw_write_and_the_json_are_not_checked() {
     let raw = m.as_raw().to_bytes(&options(Release::LATEST)).unwrap();
     // The JSON of a changed model is that of the file it gives.
     let read = Model::parse(&raw.bytes).unwrap();
-    assert_eq!(m.to_json(), read.to_json());
+    assert_eq!(
+        skpwright::unstable::oracle_json(&m),
+        skpwright::unstable::oracle_json(&read)
+    );
 }

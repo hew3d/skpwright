@@ -1,6 +1,6 @@
 //! Write the acceptance files: models built, rebuilt and edited through the
-//! stable API, each for release 2017 and for the latest release, with the
-//! default write options. Prints each file's findings and write notes.
+//! stable API, each for release 2017 and for the latest release, with a
+//! write environment of time 0 and seed 0. Prints each file's findings and write notes.
 //!
 //! ```text
 //! cargo run --release -p skpwright --example acceptance -- DIR
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use skpwright::{
     Anchor, Camera, Color, CurveArc, DefinitionKind, DimensionData, Entities, EntityId,
     Environment, FaceId, FaceTexture, FontData, GuideData, HatchPattern, Model, ProcedureData,
-    Release, RenderingOptions, SnapData, TextData, Transform, Watermark, WriteOptions,
+    Release, RenderingOptions, SnapData, TextData, Transform, Watermark, WriteEnv, WriteOptions,
 };
 
 #[path = "../../skpwright-api-tests/tests/support/rebuild.rs"]
@@ -271,6 +271,18 @@ fn built_arcs() -> Result<Model> {
     Ok(m)
 }
 
+/// `built_every_kind` with an arc and its radial dimension: an input of the
+/// generated getter and setter tests of the packages, which hold the `-latest`
+/// file as `crates/skpwright-apigen/tests/data/built-every-kind.skp`. It is no
+/// `built-*` model: the packages build each of those by hand.
+pub(crate) fn every_kind_and_radial() -> Result<Model> {
+    let mut m = built_every_kind()?;
+    add_arc(&mut m, [100.0, 0.0, 0.0], 20.0, FRAC_PI_2, 6)?;
+    let edge = m.edges(Entities::Root).last().ok_or("no edge")?;
+    m.add_radial_dimension(Entities::Root, edge, Default::default())?;
+    Ok(m)
+}
+
 fn rebuilt(rel: &str) -> Result<Model> {
     let source = corpus(rel)?;
     rebuild::rebuild_through_api(&source).map_err(|e| format!("{rel}: {e}").into())
@@ -355,7 +367,7 @@ fn edited_add() -> Result<Model> {
 }
 
 /// Print the findings of `m` and write it for both releases.
-fn write_both(dir: &Path, name: &str, m: &Model) -> Result<()> {
+pub(crate) fn write_both(dir: &Path, name: &str, m: &Model) -> Result<()> {
     println!("{name}");
     let findings = m.validate();
     println!("  findings: {}", findings.len());
@@ -366,7 +378,9 @@ fn write_both(dir: &Path, name: &str, m: &Model) -> Result<()> {
         );
     }
     for (suffix, release) in [("2017", Release::R2017), ("latest", Release::LATEST)] {
-        let options = WriteOptions::new().release(release);
+        let options = WriteOptions::new()
+            .release(release)
+            .env(WriteEnv::new(0, 0));
         let file = format!("{name}-{suffix}.skp");
         let (file, written) = match m.to_bytes(&options) {
             Ok(written) => (file, written),
@@ -387,12 +401,13 @@ fn write_both(dir: &Path, name: &str, m: &Model) -> Result<()> {
 
 fn run(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let files: [File; 10] = [
+    let files: [File; 11] = [
         ("built-box", built_box),
         ("built-louver", built_louver),
         ("built-every-kind", built_every_kind),
         ("built-textured", built_textured),
         ("built-arcs", built_arcs),
+        ("input-every-kind", every_kind_and_radial),
         ("rebuilt-house", || rebuilt("2017/house-plus.skp")),
         ("rebuilt-arcs", || rebuilt("2024/test_export.skp")),
         ("edited-move", edited_move),

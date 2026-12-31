@@ -32,10 +32,14 @@ expect() {
 }
 
 # The crates of the workspace take their version from it.
-for crate in skpwright skpwright-cli skpwright-capi; do
+for crate in skpwright skpwright-cli skpwright-capi skpwright-apigen; do
     tr -d '\r' <"$ROOT/crates/$crate/Cargo.toml" | grep -qx 'version\.workspace = true' ||
         fail "crates/$crate/Cargo.toml does not take version.workspace = true"
 done
+
+# skpwright-apigen is a tool of this repository and is never published.
+tr -d '\r' <"$ROOT/crates/skpwright-apigen/Cargo.toml" | grep -qx 'publish = false' ||
+    fail "crates/skpwright-apigen/Cargo.toml does not say publish = false"
 
 # Every dependency on one of the project's crates pins this version, and the
 # four manifests that depend on the core crate each have such a line.
@@ -68,7 +72,7 @@ check_lock() { # <lock file> <crate>...
         expect "$lock: the entry of $crate (relock after a version change)" "$found"
     done
 }
-check_lock Cargo.lock skpwright skpwright-cli skpwright-capi
+check_lock Cargo.lock skpwright skpwright-cli skpwright-capi skpwright-apigen
 check_lock bindings/wasm/Cargo.lock skpwright skpwright-wasm
 check_lock bindings/python/Cargo.lock skpwright skpwright-python
 

@@ -16,6 +16,8 @@ on:
     paths:
       - 'site/**'
       - 'bindings/wasm/**'
+      # The site serves the JSON schema.
+      - 'api/skpwright.schema.json'
       # The site's icon is held equal to a file of the logo set.
       - 'brand/**'
       - '.github/workflows/site.yml'

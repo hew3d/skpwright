@@ -329,12 +329,14 @@ MaterialRef::color checked material.color
 MaterialRef::colorize_type checked material.colorize_type
 MaterialRef::colorized checked material.colorized
 MaterialRef::hatch unchecked post-2017
+MaterialRef::is_image_material unchecked derived
 MaterialRef::jpeg_quality unchecked not offered by the console
 MaterialRef::name checked material.name
 MaterialRef::opacity checked material.opacity
 MaterialRef::pbr unchecked post-2017
 MaterialRef::texture checked material.texture
 MaterialRef::texture_average checked texture.texture_average
+MaterialRef::texture_second_color unchecked not offered by the console
 Model::active_layer checked model.active_layer
 Model::active_section_plane checked model.active_section_plane
 Model::active_section_plane checked section_plane.active

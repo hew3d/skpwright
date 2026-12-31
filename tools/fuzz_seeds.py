@@ -10,16 +10,24 @@ same kind in the other archive files. A seed longer than the targets'
 The `edit` target's input is not a file, so it gets
 no seed.
 
+fuzz/corpus/json/ gets what `skpwright json` prints for each seed file and
+each generated file, and the same with the packed values of the carried
+section behind a 0 byte, if the CLI is built: the binary SKPWRIGHT_CLI names, else target/release or
+CARGO_TARGET_DIR's. Without it the step is skipped with a message.
+
 fuzz/skp.dict gets the class names of the stream files' version maps, the
 two-byte record tags of the archive files and the element and attribute
 names of their XML entries.
 
 Usage: python3 tools/fuzz_seeds.py
 """
+import base64
 import hashlib
 import io
+import os
 import re
 import struct
+import subprocess
 import zipfile
 import zlib
 from pathlib import Path
@@ -110,6 +118,57 @@ def quoted(token):
     return '"' + "".join(f"\\x{byte:02x}" for byte in token) + '"'
 
 
+def cli():
+    """The built command-line binary, or None."""
+    named = os.environ.get("SKPWRIGHT_CLI")
+    if named:
+        path = Path(named)
+    else:
+        target = Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+        path = target / "release" / ("skpwright.exe" if os.name == "nt" else "skpwright")
+    return path.resolve() if path.is_file() else None
+
+
+def section_seed(text):
+    """The document `text` without its carried section, a 0 byte, and the
+    packed values of the section, which the `json` body seals again; None for
+    a document without one. As `json_input` of tests/robustness.rs."""
+    text = text.rstrip()
+    before, key, rest = text.rpartition(b',"carried":"')
+    if not key:
+        return None
+    section, _, after = rest.partition(b'"')
+    # Before the values: the format, the checksum, the build and the roster.
+    return before + after + b"\0" + base64.b64decode(section)[36:]
+
+
+def json_seeds(files):
+    """Write the JSON of each of `files` that reads into fuzz/corpus/json/."""
+    binary = cli()
+    if binary is None:
+        print(
+            "no seeds for json: the CLI is not built "
+            "(cargo build --release -p skpwright-cli, or set SKPWRIGHT_CLI)"
+        )
+        return
+    directory = ROOT / "fuzz" / "corpus" / "json"
+    directory.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for path in files:
+        ran = subprocess.run([binary, "json", path], capture_output=True)
+        if ran.returncode != 0:
+            continue
+        stem = "_".join(path.relative_to(ROOT).parts)
+        for name, seed in (
+            (f"{stem}.json", ran.stdout),
+            (f"{stem}.section", section_seed(ran.stdout)),
+        ):
+            if seed is not None and len(seed) <= MAX_LEN:
+                (directory / name).write_bytes(seed)
+                count += 1
+    print(f"{count} seeds for json")
+
+
 def main():
     dirs = [ROOT / "fuzz" / "corpus" / target for target in TARGETS]
     for directory in dirs:
@@ -181,6 +240,7 @@ def main():
     lines += [quoted(name) for name in sorted(xml)]
     (ROOT / "fuzz" / "skp.dict").write_text("\n".join(lines) + "\n")
     print(f"{count} seeds per target, {len(generated)} more for parse, {len(names)} classes, {len(tags)} tags, {len(xml)} XML names")
+    json_seeds(files + generated)
 
 
 if __name__ == "__main__":

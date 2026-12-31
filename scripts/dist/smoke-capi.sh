@@ -29,6 +29,8 @@ make_stage
 mkdir "$STAGE/unpacked" "$STAGE/work"
 tar -xzf "$archive" -C "$STAGE/unpacked"
 prefix="$STAGE/unpacked"
+cmp "$prefix/skpwright.schema.json" "$ROOT/api/skpwright.schema.json" ||
+    die "the archive lacks the JSON schema"
 
 # Only the unpacked archive is searched.
 export PKG_CONFIG_PATH="$prefix"

@@ -1,70 +1,43 @@
 //! The npm package `skpwright`: JavaScript bindings over the core crate.
 //! `build.mjs` builds it with wasm-pack. The logic is in [`api`]; this file
-//! converts between it and JavaScript values. The package's TypeScript
-//! interface is `types/skpwright.d.ts`.
+//! holds the members written by hand, and `generated`, which
+//! `skpwright-apigen generate` writes, the rest. The package's TypeScript
+//! interface is `types/skpwright.d.ts`, generated too.
 
 pub mod api;
+mod support;
 
-use js_sys::{Array, ArrayBuffer, Object, Reflect, Symbol, Uint8Array};
+mod generated {
+    //! What `skpwright-apigen generate` writes.
+    // The same text is written for every type, so that some of it says more
+    // than one type needs.
+    #![allow(clippy::needless_borrow, clippy::needless_borrows_for_generic_args)]
+    #![allow(clippy::needless_option_as_deref, clippy::redundant_closure)]
+    #![allow(
+        clippy::useless_asref,
+        clippy::useless_conversion,
+        clippy::let_and_return
+    )]
+    #![allow(
+        clippy::clone_on_copy,
+        clippy::new_without_default,
+        clippy::map_identity
+    )]
+    #![allow(dead_code, unused_variables, unused_mut)]
+
+    pub mod calls;
+    pub(crate) mod values;
+}
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use js_sys::{Array, Object, Reflect, Uint8Array};
 use skpwright::{Release, WriteEnv};
 use wasm_bindgen::prelude::*;
 
-/// The types the generated `.d.ts` files refer to. They match
-/// `types/skpwright.d.ts`.
-#[wasm_bindgen(typescript_custom_section)]
-const TYPES: &'static str = r#"
-export interface FileInfo {
-  container: "stream" | "archive";
-  target: string | null;     // the release the version string names
-  version: string;           // the file's version string
-  revision: number | null;   // archive container only
-}
-export interface Converted {
-  bytes: Uint8Array;
-  notes: string[];
-  target: string;            // the target's canonical name
-}
-export interface WriteEnv { unixTime: number; seed: bigint }
-"#;
-
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(typescript_type = "FileInfo")]
-    pub type JsFileInfo;
-
-    #[wasm_bindgen(typescript_type = "Converted")]
-    pub type JsConverted;
-
-    #[wasm_bindgen(typescript_type = "WriteEnv")]
-    pub type JsWriteEnv;
-
-    // A property of `target`'s prototype chain, read for `receiver`. On
-    // `Uint8Array.prototype` this reaches the language's own accessors,
-    // whatever properties the receiver defines for itself.
-    #[wasm_bindgen(catch, js_namespace = Reflect, js_name = get)]
-    fn get_for(target: &JsValue, key: &JsValue, receiver: &JsValue) -> Result<JsValue, JsValue>;
-
-    // Throws for a view of a detached or shrunk buffer, and copies nothing.
-    #[wasm_bindgen(catch, js_namespace = ["Uint8Array", "prototype", "values"], js_name = call)]
-    fn check_view(view: &JsValue) -> Result<JsValue, JsValue>;
-
-    // `dest.set(source)`, which reads a typed array source internally.
-    #[wasm_bindgen(catch, js_namespace = ["Uint8Array", "prototype", "set"], js_name = call)]
-    fn copy_view(dest: &mut [u8], source: &JsValue) -> Result<(), JsValue>;
-
-    // Returns any value, so that a replaced `Date.now` cannot fail in the
-    // conversion of what it returns.
-    #[wasm_bindgen(catch, js_namespace = Date, js_name = now)]
-    fn date_now() -> Result<JsValue, JsValue>;
-
-    // JavaScript's `String(value)`; for primitives other than symbols.
-    #[wasm_bindgen(js_name = String)]
-    fn string_of(value: &JsValue) -> String;
-
-    // Web Crypto, a global in browsers, workers and Node.
-    #[wasm_bindgen(catch, js_namespace = ["globalThis", "crypto"], js_name = getRandomValues)]
-    fn get_random_values(array: &Uint8Array) -> Result<JsValue, JsValue>;
-}
+use crate::generated::values::Failure;
+use crate::support::{arg_bytes, call, current_env, freed, read_options, text_of, throw, Shared};
 
 /// The package version.
 #[wasm_bindgen]
@@ -80,89 +53,123 @@ pub fn targets() -> Vec<String> {
 
 /// What a file is, without building its model.
 #[wasm_bindgen]
-pub fn inspect(
-    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bytes: JsValue,
-) -> Result<JsFileInfo, JsError> {
-    let bytes = given_bytes(bytes)?;
-    let info = api::inspect(&bytes).map_err(error)?;
-    Ok(file_info(&info))
+pub fn inspect(bytes_given: JsValue, options: JsValue) -> Result<JsValue, JsValue> {
+    call(|| {
+        let data = arg_bytes(&bytes_given, "bytes")?;
+        let options = read_options(&options)?;
+        Ok(file_info(&api::inspect_with(&data, &options)?))
+    })
 }
 
 /// Read a file.
 #[wasm_bindgen]
-pub fn open(
-    #[wasm_bindgen(unchecked_param_type = "Uint8Array")] bytes: JsValue,
-) -> Result<Model, JsError> {
-    let bytes = given_bytes(bytes)?;
-    let (info, model) = api::open(&bytes).map_err(error)?;
-    Ok(Model { info, model })
+pub fn open(bytes_given: JsValue, options: JsValue) -> Result<Model, JsValue> {
+    let read = || -> Result<Model, Failure> {
+        let data = arg_bytes(&bytes_given, "bytes")?;
+        let options = read_options(&options)?;
+        let (_, model) = api::open_with(&data, &options)?;
+        Ok(Model::wrap(model))
+    };
+    read().map_err(throw)
 }
 
-/// A model read from a file. `free()` releases it.
+/// A model. `free()` releases it.
 #[wasm_bindgen]
 pub struct Model {
-    info: api::Info,
-    model: skpwright::Model,
+    model: Shared,
+}
+
+impl Model {
+    pub(crate) fn wrap(model: skpwright::Model) -> Model {
+        Model {
+            model: Rc::new(RefCell::new(Some(model))),
+        }
+    }
+
+    fn read<T>(
+        &self,
+        f: impl FnOnce(&skpwright::Model) -> Result<T, Failure>,
+    ) -> Result<T, JsValue> {
+        let guard = self.model.borrow();
+        guard.as_ref().ok_or_else(freed).and_then(f).map_err(throw)
+    }
 }
 
 #[wasm_bindgen]
 impl Model {
+    /// Empty the model. `free` is this, so that the entity objects, which
+    /// share the model, cannot use it after.
+    #[wasm_bindgen(js_name = __release)]
+    pub fn release(&self) {
+        *self.model.borrow_mut() = None;
+    }
+
     /// What the file the model was read from is.
     #[wasm_bindgen(getter)]
-    pub fn info(&self) -> JsFileInfo {
-        file_info(&self.info)
+    pub fn info(&self) -> Result<JsValue, JsValue> {
+        self.read(|m| Ok(file_info(&api::info_of(m))))
     }
 
     /// The target the model is written for by default.
     #[wasm_bindgen(js_name = defaultTarget)]
-    pub fn default_target(&self) -> String {
-        Release::LATEST.name().to_string()
+    pub fn default_target(&self) -> Result<String, JsValue> {
+        self.read(|_| Ok(Release::LATEST.name().to_string()))
     }
 
     /// The file's thumbnail, or its preview image when it has none, as the
     /// file holds it.
-    pub fn thumbnail(&self) -> Option<Vec<u8>> {
-        api::thumbnail(&self.model).map(<[u8]>::to_vec)
+    pub fn thumbnail(&self) -> Result<Option<Vec<u8>>, JsValue> {
+        self.read(|m| Ok(api::thumbnail(m).map(<[u8]>::to_vec)))
     }
 
     /// The model as JSON text.
     #[wasm_bindgen(js_name = toJson)]
-    pub fn to_json(&self) -> String {
-        self.model.to_json()
+    pub fn to_json(&self) -> Result<String, JsValue> {
+        self.read(|m| Ok(m.to_json()))
+    }
+
+    /// The model as the bytes of its JSON text.
+    #[wasm_bindgen(js_name = toJsonBytes)]
+    pub fn to_json_bytes(&self) -> Result<Vec<u8>, JsValue> {
+        self.read(|m| Ok(m.to_json().into_bytes()))
     }
 
     /// The model's meshes as JSON text. Throws when they cannot be produced,
     /// as when a limit is reached.
     #[wasm_bindgen(js_name = meshJson)]
-    pub fn mesh_json(&self) -> Result<String, JsError> {
-        self.model.mesh_json().map_err(|e| error(e.to_string()))
+    pub fn mesh_json(&self) -> Result<String, JsValue> {
+        self.read(|m| Ok(m.mesh_json()?))
     }
 
     /// Write the model for the target named. Without `env` the save time is
     /// the current time and the seed is random.
-    pub fn convert(
-        &self,
-        #[wasm_bindgen(unchecked_param_type = "string")] target: JsValue,
-        #[wasm_bindgen(unchecked_optional_param_type = "WriteEnv")] env: Option<JsWriteEnv>,
-    ) -> Result<JsConverted, JsError> {
-        let target = api::target(&given_target(&target)?).map_err(error)?;
-        let env = match env {
-            Some(env) => given_env(&env)?,
-            None => current_env()?,
+    pub fn convert(&self, target: JsValue, env: JsValue) -> Result<JsValue, JsValue> {
+        let given = || -> Result<(Release, WriteEnv), Failure> {
+            let target = api::target(&given_target(&target)?)?;
+            let env = match env.is_undefined() {
+                true => current_env()?,
+                false => given_env(&env)?,
+            };
+            Ok((target, env))
         };
-        let (bytes, notes) = api::convert(&self.model, target, env).map_err(error)?;
-        let notes: Array = notes.iter().map(|n| JsValue::from_str(n)).collect();
-        Ok(object([
-            ("bytes", Uint8Array::from(bytes.as_slice()).into()),
-            ("notes", notes.into()),
-            ("target", target.name().into()),
-        ])
-        .unchecked_into())
+        let (target, env) = given().map_err(throw)?;
+        self.read(|model| {
+            let (data, notes) = api::convert(model, target, env)?;
+            let notes: Array = notes.iter().map(|n| JsValue::from_str(n)).collect();
+            Ok(object([
+                ("bytes", Uint8Array::from(data.as_slice()).into()),
+                ("notes", notes.into()),
+                ("target", target.name().into()),
+            ])
+            .into())
+        })
     }
 }
 
-fn error(message: String) -> JsError {
-    JsError::new(&message)
+impl From<api::Error> for Failure {
+    fn from(e: api::Error) -> Failure {
+        Failure::new(e.kind, e.message)
+    }
 }
 
 /// A plain object with the given fields, so results pass through
@@ -176,94 +183,45 @@ fn object<const N: usize>(fields: [(&str, JsValue); N]) -> Object {
     object
 }
 
-fn file_info(info: &api::Info) -> JsFileInfo {
+fn file_info(info: &api::Info) -> JsValue {
+    let known = |text: &str| match text.is_empty() {
+        true => JsValue::NULL,
+        false => JsValue::from_str(text),
+    };
     object([
-        ("container", info.container.into()),
+        ("container", known(info.container)),
         ("target", info.target.map_or(JsValue::NULL, JsValue::from)),
-        ("version", info.version.as_str().into()),
+        ("version", known(&info.version)),
         (
             "revision",
             info.revision.map_or(JsValue::NULL, JsValue::from),
         ),
     ])
-    .unchecked_into()
-}
-
-// Arguments are taken as any value and checked here: the generated glue
-// does not check them, and a value of another type traps inside the module.
-//
-// No JavaScript exception may unwind through the module: the frames it
-// passes never restore the stack pointer, and enough of them corrupt the
-// instance. So every call here that can throw is a `catch` import, and
-// nothing runs a getter of the caller's outside one.
-
-fn given_bytes(value: JsValue) -> Result<Vec<u8>, JsError> {
-    let not_bytes = || JsError::new("bytes must be a Uint8Array");
-    let unreadable = || JsError::new("bytes is a view of a detached or shrunk buffer");
-    // A view, so an object cannot pass by naming itself a `Uint8Array`.
-    if !ArrayBuffer::is_view(&value) {
-        return Err(not_bytes());
-    }
-    let prototype: JsValue = Object::get_prototype_of(&Uint8Array::new_with_length(0)).into();
-    // The view's own type and length, in any realm; no property of the
-    // value itself is read.
-    let kind = get_for(&prototype, &Symbol::to_string_tag().into(), &value);
-    if kind.ok().and_then(|k| k.as_string()).as_deref() != Some("Uint8Array") {
-        return Err(not_bytes());
-    }
-    check_view(&value).map_err(|_| unreadable())?;
-    let length = get_for(&prototype, &JsValue::from_str("length"), &value)
-        .ok()
-        .and_then(|l| l.as_f64())
-        .ok_or_else(not_bytes)?;
-    // An engine's array lengths fit `usize` here or exceed the memory of
-    // the module; the latter ends the instance like any failed allocation.
-    let mut bytes = vec![0; length as usize];
-    copy_view(&mut bytes, &value).map_err(|_| unreadable())?;
-    Ok(bytes)
+    .into()
 }
 
 /// The target name given. A number or boolean is shown as an unknown target
 /// by its text; a value with no sensible text is refused for its type.
-fn given_target(value: &JsValue) -> Result<String, JsError> {
+fn given_target(value: &JsValue) -> Result<String, Failure> {
     if let Some(name) = value.as_string() {
         return Ok(name);
     }
     if value.as_f64().is_some() || value.as_bool().is_some() || value.is_bigint() {
-        return Err(error(api::unknown_target(&string_of(value))));
+        return Err(Failure::invalid(api::unknown_target(&text_of(value))));
     }
-    Err(JsError::new("target must be a string"))
+    Err(Failure::invalid("target must be a string"))
 }
 
-fn field(env: &JsValue, name: &str) -> Result<JsValue, JsError> {
+fn field(env: &JsValue, name: &str) -> Result<JsValue, Failure> {
     Reflect::get(env, &JsValue::from_str(name))
-        .map_err(|_| JsError::new("env must be an object with unixTime and seed"))
+        .map_err(|_| Failure::invalid("env must be an object with unixTime and seed"))
 }
 
-fn given_env(env: &JsValue) -> Result<WriteEnv, JsError> {
+fn given_env(env: &JsValue) -> Result<WriteEnv, Failure> {
     let unix_time = field(env, "unixTime")?
         .as_f64()
-        .ok_or_else(|| JsError::new("unixTime must be a number"))?;
+        .ok_or_else(|| Failure::invalid("unixTime must be a number"))?;
     let seed = u64::try_from(field(env, "seed")?)
-        .map_err(|_| JsError::new("seed must be a bigint from 0 to 2^64 - 1"))?;
-    Ok(WriteEnv::new(
-        api::unix_time(unix_time).map_err(error)?,
-        seed,
-    ))
-}
-
-/// The environment taken from the host: the core crate has no clock or
-/// entropy source on `wasm32-unknown-unknown`.
-fn current_env() -> Result<WriteEnv, JsError> {
-    let now = date_now()
-        .ok()
-        .and_then(|n| n.as_f64())
-        .ok_or_else(|| JsError::new("Date.now failed"))?;
-    let unix_time = api::unix_time((now / 1000.0).floor()).map_err(error)?;
-    let random = Uint8Array::new_with_length(8);
-    get_random_values(&random)
-        .map_err(|_| JsError::new("crypto.getRandomValues is not available"))?;
-    let mut seed = [0u8; 8];
-    random.copy_to(&mut seed);
-    Ok(WriteEnv::new(unix_time, u64::from_le_bytes(seed)))
+        .map_err(|_| Failure::invalid("seed must be a bigint from 0 to 2^64 - 1"))?;
+    Ok(WriteEnv::new(api::unix_time(unix_time)?, seed))
 }

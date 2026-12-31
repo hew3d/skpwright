@@ -319,6 +319,8 @@ note_kinds! {
     ImageWithoutPath: "images without a path",
     /// The engineering length format.
     EngineeringLengthFormat: "the engineering length format",
+    /// The carried section of a JSON text, which the load ignored.
+    CarriedSectionIgnored: "the carried section of the JSON",
     /// Records and archive entries that were not read.
     UnreadRecords: "records that were not read",
     /// Images whose first bytes tell no known format, written as JPEGs.
@@ -390,7 +392,7 @@ mod note_kind_tests {
         );
         let distinct: HashSet<NoteKind> = NoteKind::ALL.iter().copied().collect();
         assert_eq!(distinct.len(), NoteKind::ALL.len());
-        assert_eq!(PLAIN.len(), 58);
+        assert_eq!(PLAIN.len(), 59);
         for kind in NoteKind::ALL {
             assert!(!kind.describe().is_empty());
             assert!(!kind.describe().ends_with('.'));

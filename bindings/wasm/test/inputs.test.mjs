@@ -127,3 +127,46 @@ describe('arguments of the wrong type', () => {
     assert.ok(model.convert('2017').bytes.length > 0);
   });
 });
+
+describe('arrays in a JSON argument', () => {
+  // Write options with one array member, which the package reads before anything else.
+  const withArray = (items) => ({ layers: items });
+  let model;
+  before(() => {
+    model = sk.open(corpus('2017/box.skp'));
+  });
+  after(() => model.free());
+  const says = (text) => (err) => {
+    assert.ok(err instanceof sk.SkpwrightError, `${err}`);
+    assert.equal(err.kind, 'invalid_input', err.message);
+    assert.match(err.message, text);
+    return true;
+  };
+
+  it('an array claiming 2^32 - 1 items is refused, not read', () => {
+    const claimed = [];
+    claimed.length = 4294967295;
+    assert.throws(() => model.toBytes(withArray(claimed)), says(/too long/));
+  });
+
+  it('an array longer than the cap is refused before its items are read', () => {
+    const claimed = [];
+    claimed.length = 2 ** 26 + 1;
+    assert.throws(() => model.toBytes(withArray(claimed)), says(/too long/));
+  });
+
+  it('a sparse array is refused at its first hole', () => {
+    assert.throws(() => model.toBytes(withArray([1, , 3])), says(/sparse/));
+    const far = [];
+    far.length = 1000;
+    far[0] = 1;
+    assert.throws(() => model.toBytes(withArray(far)), says(/sparse/));
+  });
+
+  it('a dense array is still read', () => {
+    assert.throws(() => model.toBytes(withArray([1, 2, 3])), (err) => {
+      assert.ok(!/too long|sparse/.test(err.message), err.message);
+      return true;
+    });
+  });
+});

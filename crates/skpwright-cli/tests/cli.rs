@@ -91,7 +91,9 @@ fn help_is_output_and_exits_0() {
 
 #[test]
 fn every_command_answers_help_with_its_own_page() {
-    for c in ["convert", "model", "id", "json", "mesh", "verify", "copy"] {
+    for c in [
+        "convert", "model", "id", "json", "mesh", "verify", "copy", "build",
+    ] {
         for args in [vec![c, "--help"], vec![c, "-h"], vec!["help", c]] {
             let r = skpwright(&args);
             assert_eq!(r.code, OK, "{args:?}");

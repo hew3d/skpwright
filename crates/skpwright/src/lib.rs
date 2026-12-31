@@ -72,19 +72,30 @@ mod entity_order;
 mod env;
 mod extract;
 mod features;
+#[doc(hidden)]
+pub mod glue;
 #[cfg(test)]
 mod growth;
+mod handle_text;
 mod handles;
 mod header;
 mod history;
 mod ids;
 mod index;
+mod json;
+mod json_read;
+mod json_refs;
+mod json_section;
+mod json_shape;
+mod json_tables;
+mod json_write;
 mod matdict;
 mod matwalk;
 mod mesh;
 mod model;
 mod nesting;
 mod note;
+mod pack;
 mod patch;
 mod placement;
 mod public_model;
@@ -96,6 +107,7 @@ mod resolve;
 mod revision;
 mod rows;
 mod settings;
+mod sip;
 mod stream_ar;
 mod stream_build;
 mod stream_constants;
@@ -163,6 +175,7 @@ pub use handles::{
     SceneId, SectionPlaneId, SnapId, StyleId, TextId, VertexId, WatermarkId,
 };
 pub(crate) use ids::ObjectIds;
+pub use json::{JsonOptions, Loaded};
 pub use mesh::{FaceTexture, Side};
 #[allow(unused_imports)]
 pub(crate) use mesh::{Mesh, MeshEdge, MeshFace, UvXform};
@@ -193,8 +206,8 @@ pub(crate) use settings::{Dimension, Font, RadialDimension, Scene, Style, Text};
 pub(crate) use stream_doc::StreamDocument;
 pub use validate::{Effect, Finding, FindingKind, Subject};
 pub use values::{
-    Axes, Camera, Color, CurveArc, DimensionDefaults, TextDefaults, Transform, INCHES_PER_METER,
-    METERS_PER_INCH,
+    dashed_guid, short_guid, Axes, Camera, Color, CurveArc, DimensionDefaults, TextDefaults,
+    Transform, INCHES_PER_METER, METERS_PER_INCH,
 };
 pub use views::{
     DefinitionRef, ImageRef, InstanceRef, LayerFolderRef, LayerRef, MaterialRef, TextureRef,
@@ -231,6 +244,16 @@ pub mod unstable {
     pub use crate::builds::Build;
     pub use crate::carchive::{mfc_strlen, Stall};
     pub use crate::ctx::Ctx;
+    pub use crate::json_read::document_with_section;
+    pub use crate::json_section::{section_with_other_build_print, section_with_other_format};
+    pub use crate::json_tables::json_schema;
+
+    /// The JSON that `tools/skpparse.py` and `tests/oracle.json` are compared
+    /// with: the raw model, field by field. It does not load;
+    /// [`Model::to_json`](crate::Model::to_json) is the JSON that does.
+    pub fn oracle_json(model: &crate::Model) -> String {
+        model.oracle_json()
+    }
     #[doc(hidden)]
     pub use crate::patch::{patch_constant, read_constant};
     #[cfg(feature = "mutation")]

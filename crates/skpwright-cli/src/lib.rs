@@ -109,10 +109,18 @@ const COMMANDS: &[Command] = &[
     Command {
         name: "json",
         page: help::JSON,
-        options: &[],
+        options: &[("no-binary", None, false), ("no-carried", None, false)],
         files: (1, 1),
         expects: "<file.skp>",
         run: json,
+    },
+    Command {
+        name: "build",
+        page: help::BUILD,
+        options: &[("to", None, true), ("force", Some('f'), false)],
+        files: (2, 2),
+        expects: "<in.json> <out.skp>",
+        run: build,
     },
     Command {
         name: "mesh",
@@ -515,8 +523,72 @@ fn json(p: &Parsed, io: &mut Io) -> i32 {
     let Some((_, m)) = read_model(&p.files[0], io) else {
         return FAILED;
     };
-    let _ = writeln!(io.out, "{}", m.to_json());
+    let mut options = skpwright::JsonOptions::default();
+    options.binary = !p.has("no-binary");
+    options.carried = !p.has("no-carried");
+    let _ = writeln!(io.out, "{}", m.to_json_with(&options));
     OK
+}
+
+/// Write the model a JSON document holds as a `.skp` file.
+fn build(p: &Parsed, io: &mut Io) -> i32 {
+    let to = match p.value("to").map(target).transpose() {
+        Ok(to) => to.unwrap_or(Target(skpwright::Release::LATEST)),
+        Err(e) => return io.usage(&format!("build: {e}"), help::BUILD),
+    };
+    let (input, output) = (p.files[0].as_path(), p.files[1].as_path());
+    let Some(data) = read(input, io) else {
+        return FAILED;
+    };
+    let loaded = std::str::from_utf8(&data)
+        .map_err(|e| format!("not UTF-8 text: {e}"))
+        .and_then(|text| skpwright::Model::from_json(text).map_err(|e| e.to_string()));
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            io.error(&format!("{}: {e}", input.display()));
+            return FAILED;
+        }
+    };
+    if same_file(input, output) {
+        io.error(&format!(
+            "{} is the input; name another output",
+            output.display()
+        ));
+        return FAILED;
+    }
+    if !may_write(output, p.has("force"), io) {
+        return FAILED;
+    }
+    for n in &loaded.notes {
+        io.note(&format!("note: {n}"));
+    }
+    let options = skpwright::WriteOptions::new().release(to.0);
+    let written = match loaded.model.to_bytes(&options) {
+        Ok(written) => written,
+        Err(e) => {
+            io.error(&format!("cannot write {}: {e}", output.display()));
+            return FAILED;
+        }
+    };
+    for n in &written.notes {
+        io.note(&format!("note: {n}"));
+    }
+    match write_file(output, &written.bytes) {
+        Ok(()) => {
+            io.note(&format!(
+                "{} written as {} ({})",
+                input.display(),
+                output.display(),
+                to.name()
+            ));
+            OK
+        }
+        Err(e) => {
+            io.error(&format!("cannot write {}: {e}", output.display()));
+            FAILED
+        }
+    }
 }
 
 fn mesh(p: &Parsed, io: &mut Io) -> i32 {

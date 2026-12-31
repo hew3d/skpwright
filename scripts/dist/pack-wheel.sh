@@ -15,6 +15,17 @@ mkdir -p "$OUT"
 maturin build --release --locked --manifest-path bindings/python/Cargo.toml \
     --out "$STAGE"
 maturin sdist --manifest-path bindings/python/Cargo.toml --out "$STAGE"
+
+# Both hold the JSON schema of the documents.
+need_tool python3
+schema=skpwright/skpwright.schema.json
+for file in "$STAGE"/*.whl "$STAGE"/*.tar.gz; do
+    case "$file" in
+        *.whl) listing="$(python3 -I -m zipfile -l "$file")" ;;
+        *) listing="$(tar -tzf "$file")" ;;
+    esac
+    grep -q "$schema" <<<"$listing" || die "$(basename "$file") lacks $schema"
+done
 for file in "$STAGE"/*.whl "$STAGE"/*.tar.gz; do
     [ -f "$file" ] || die "maturin left no $file"
     cp "$file" "$OUT/"

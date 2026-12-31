@@ -45,7 +45,13 @@
  *
  * Pointers and lifetimes:
  *   - Strings from skpwright_model_json and skpwright_mesh_json are owned by
- *     the handle and valid until skpwright_free.
+ *     the handle and valid until the next call that changes the model, or
+ *     skpwright_free. The calls that change it are those of skpwright_api.h
+ *     that take a skpwright_model * without const. One that is refused leaves
+ *     the strings valid, unless its kind is SKPWRIGHT_ERROR_KIND_LIMIT or
+ *     SKPWRIGHT_ERROR_KIND_INTERNAL: it may have changed something before it
+ *     failed. Such a string may be an argument of a call that changes the
+ *     model.
  *   - The string from skpwright_last_notes is owned by the handle and valid
  *     until the next successful write through that handle, or skpwright_free.
  *   - skpwright_source and skpwright_version return static strings, valid for
@@ -87,16 +93,16 @@ skpwright_model *skpwright_parse(const unsigned char *data, size_t len);
  * no release, which is not a failure. NULL for a NULL m, which is. */
 const char *skpwright_source(const skpwright_model *m);
 
-/* Whole model as NUL-terminated UTF-8 JSON, owned by m (valid until
- * skpwright_free): definitions, instances, geometry-run topology, materials,
+/* Whole model as NUL-terminated UTF-8 JSON, owned by m (valid until the next
+ * call that changes m, or skpwright_free): definitions, instances, geometry-run topology, materials,
  * layers, scenes, guides, attributes, images, document settings (camera,
  * rendering options, shadows, units, styles, watermarks, fonts, texts,
  * dimensions), and any desync diagnostics. See docs/SDK.md for the full key
  * list. NULL if m is NULL. */
 const char *skpwright_model_json(skpwright_model *m);
 
-/* Concrete mesh as NUL-terminated UTF-8 JSON, owned by m (valid until
- * skpwright_free): per-run vertices (meters) / edges / faces (ordered rings),
+/* Concrete mesh as NUL-terminated UTF-8 JSON, owned by m (valid until the next
+ * call that changes m, or skpwright_free): per-run vertices (meters) / edges / faces (ordered rings),
  * plus the composed "scene" leaves (run index + row-major 4x4 world matrix
  * + inherited material slot) for world-space assembly. NULL if m is NULL,
  * and also when the mesh cannot be produced (a limit was reached): the error
@@ -177,5 +183,8 @@ void skpwright_free(skpwright_model *m);
 #ifdef __cplusplus
 } /* extern "C" */
 #endif
+
+/* The calls that read, build and change a model. */
+#include "skpwright_api.h"
 
 #endif /* SKPWRIGHT_H */

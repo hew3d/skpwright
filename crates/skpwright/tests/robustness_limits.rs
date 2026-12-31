@@ -98,7 +98,11 @@ mod stream_limits {
                     }
                 }
                 let at = Model::parse_with(&d, &unlimited().work(reads)).expect("at its cost");
-                assert_eq!(at.to_json(), whole.to_json(), "{name}");
+                assert_eq!(
+                    skpwright::unstable::oracle_json(&at),
+                    skpwright::unstable::oracle_json(&whole),
+                    "{name}"
+                );
                 assert_eq!(at.diagnostics(), whole.diagnostics(), "{name}");
             }
         });
@@ -612,10 +616,10 @@ mod matrix {
                 m.set_limits(&none);
                 let e = m.mesh_json().expect_err("no budget");
                 assert_eq!(e.kind(), ErrorKind::Limit);
-                assert_eq!(m.to_json(), m.as_raw().to_json());
+                assert_eq!(skpwright::unstable::oracle_json(&m), m.as_raw().to_json());
             }
             m.set_limits(&unlimited());
-            assert_ne!(m.to_json(), m.as_raw().to_json());
+            assert_ne!(skpwright::unstable::oracle_json(&m), m.as_raw().to_json());
         });
     }
 
@@ -633,8 +637,8 @@ mod matrix {
                     let n = least(with, under);
                     let at = under(&with(n)).expect("at its cost");
                     assert_eq!(
-                        at.to_json(),
-                        doc.model().expect("the defaults").to_json(),
+                        skpwright::unstable::oracle_json(&at),
+                        skpwright::unstable::oracle_json(&doc.model().expect("the defaults")),
                         "{file}"
                     );
                 }
@@ -797,7 +801,7 @@ mod read_back {
         small(|| {
             let mut m = Model::new();
             m.set_limits(&ReadOptions::new().work(0));
-            assert_eq!(m.to_json(), m.as_raw().to_json());
+            assert_eq!(skpwright::unstable::oracle_json(&m), m.as_raw().to_json());
         });
     }
 }

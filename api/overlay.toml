@@ -1,0 +1,749 @@
+# What a signature of `skpwright` cannot say. `skpwright-apigen extract` joins
+# this file with the crate's documentation into `surface.json`, which the
+# packages' code is generated from; `skpwright-apigen check` holds the two
+# together. An entry is `[items."Type"]`, `[items."Type::method"]`,
+# `[items."Type::CONSTANT"]` or `[items."function"]`, and must name an item.
+#
+# exclude         no package has the item; the reason
+# exclude_in      the same for one package: { js = "..." }
+# legacy          the package's hand-written item of this name serves it; why
+# names           the name per package, where the default does not do:
+#                 { c = "...", js = "...", python = "..." }
+# arg_names       the same per argument: { from = { python = "from_" } }
+# spread          the names of the members of a tuple argument, each of which is
+#                 an argument of its own: { texture = ["image", "size"] }
+# shape           the item crosses in a form of its own, by this name
+#
+# Of a type:
+# class           what the type is to a package, where its form does not say
+# constructor     the associated function that makes a value whose fields are
+#                 then set, for a type with no `Default`
+# hidden          public fields the documentation hides, which are part of the
+#                 type's JSON
+# numbers         the number of each variant in C, which never changes: a new
+#                 variant takes the next one
+#
+# Of a getter:
+# json            the key its value is checked against: a path in the element's
+#                 object ("." is the object itself), or in the document for a
+#                 getter of `Model`. The default is the getter's name, with
+#                 `model.` before it on `Model`. `geometry.x` is the key `x`
+#                 of the geometry elements of the container asked for.
+# json_none       it is checked against no key; the reason
+# json_compare    how the two are compared:
+#     equal       the same value (the default)
+#     ref         labels against handles; a reference in its raw form is
+#                 skipped (the default for a value with a handle in it)
+#     present     equal where the document has the key, else skipped: a handle
+#                 as a reference, a struct member by member
+#     first       the value is the first element of the key's list
+#     fields      each field of the value equals the key of its name
+#     ids         the handles are the ids of the key's list, in its order
+#                 (the default for an enumeration)
+#     vertices    a loop's vertices against a list of labels
+#
+# Of a setter:
+# getter          what reads its value back, where no getter has its name;
+#                 `Type::getter.field` is a part of that getter's value
+# coupled         it changes more than its value, adjusts it, or can refuse a
+#                 value that is valid elsewhere: the tests give it the entity's
+#                 own value only; the reason
+# d9 = "skip"     it can refuse even that: the hand-written tests cover it
+
+# --- names of the hand-written parts -------------------------------------
+
+# No generated item takes one of these. `Class.member` is a member.
+[legacy]
+c = [
+    "skpwright_model",
+    "skpwright_version",
+    "skpwright_last_error",
+    "skpwright_open",
+    "skpwright_parse",
+    "skpwright_source",
+    "skpwright_model_json",
+    "skpwright_mesh_json",
+    "skpwright_write",
+    "skpwright_write_release",
+    "skpwright_write_target",
+    "skpwright_write_buffer",
+    "skpwright_buffer_free",
+    "skpwright_last_notes",
+    "skpwright_definition_count",
+    "skpwright_geometry_run_count",
+    "skpwright_free",
+    # The support functions of the generated calls.
+    "skpwright_string_free",
+    "skpwright_list_free",
+    "skpwright_last_error_kind",
+    "skpwright_id_format",
+    "skpwright_id_parse",
+]
+js = [
+    "version",
+    "targets",
+    "inspect",
+    "open",
+    "Model",
+    "Model.info",
+    "Model.defaultTarget",
+    "Model.thumbnail",
+    "Model.toJson",
+    "Model.meshJson",
+    "Model.convert",
+    "Model.free",
+    "FileInfo",
+    "Converted",
+    "WriteEnv",
+    "SkpwrightError",
+]
+python = [
+    "TARGETS",
+    "Error",
+    "FileInfo",
+    "Model",
+    "convert",
+    "inspect",
+    "open",
+    "Model.info",
+    "Model.default_target",
+    "Model.thumbnail",
+    "Model.to_json",
+    "Model.mesh_json",
+    "Model.convert",
+    "Model.save",
+]
+
+# --- excluded ------------------------------------------------------------
+
+[items."Document"]
+exclude = "the byte level, whose callers use Rust"
+
+[items."repack"]
+exclude = "the byte level, whose callers use Rust"
+
+[items."repack_with"]
+exclude = "the byte level, whose callers use Rust"
+
+[items."UvMap"]
+exclude = "`uv_at` applies the map"
+class = "uv_map"
+
+[items."Model::uv_map"]
+shape = "uv_at"
+names = { c = "skpwright_model_uv_at", js = "uvAt", python = "uv_at" }
+
+[items."Model::uv_map_sized"]
+exclude = "`uv_at` takes the size as an optional argument"
+
+[items."ReadOptions::work_limit"]
+exclude = "the options are a plain object, whose key `work` this is"
+
+[items."ReadOptions::memory_limit"]
+exclude = "the options are a plain object, whose key `memory` this is"
+
+[items."Model::read"]
+exclude_in = { js = "JavaScript has no path to offer" }
+
+[items."Model::read_with"]
+exclude_in = { js = "JavaScript has no path to offer" }
+
+[items."Model::write"]
+exclude_in = { js = "JavaScript has no path to offer" }
+
+# --- served by a hand-written item ---------------------------------------
+
+[items."inspect"]
+legacy = "JavaScript and Python have an `inspect` of their own; `inspect_with` without options is this call"
+
+[items."Model::to_json"]
+legacy = "`toJson`, `to_json` and `skpwright_model_json` are this call"
+
+[items."Model::mesh_json"]
+legacy = "`meshJson`, `mesh_json` and `skpwright_mesh_json` are this call"
+
+# --- classes -------------------------------------------------------------
+
+[items."Model"]
+class = "model"
+
+[items."Error"]
+class = "error"
+
+[items."Entities"]
+class = "id_text"
+
+[items."EntityId"]
+class = "id_text"
+
+[items."OwnerId"]
+class = "id_text"
+
+[items."Release"]
+class = "release"
+
+[items."Transform"]
+class = "array"
+
+[items."OtherAnchor"]
+class = "opaque"
+
+[items."Loop"]
+class = "view"
+
+[items."Note"]
+class = "view"
+
+[items."TextureRef"]
+class = "view"
+
+[items."Visit"]
+class = "view"
+
+[items."Walk"]
+class = "walk"
+
+[items."Written"]
+class = "written"
+
+[items."Loaded"]
+class = "loaded"
+
+# The arguments of an options constructor and the names of its builders are the
+# keys of its object.
+[items."ReadOptions"]
+class = "options"
+constructor = "new"
+
+[items."WriteOptions"]
+class = "options"
+constructor = "new"
+
+[items."WriteEnv"]
+class = "options"
+constructor = "new"
+names = { js = "WriteEnvironment" }
+
+[items."FaceTexture"]
+constructor = "identity"
+
+[items."RenderingOptions"]
+hidden = ["fog_twins"]
+
+# The numbers of `ErrorKind` start at 1, since a call that succeeds returns 0.
+[items."ErrorKind"]
+numbers = { NotSketchUp = 1, UnsupportedRelease = 2, Truncated = 3, Damaged = 4, Limit = 5, InvalidModel = 6, NoSuchEntity = 7, InvalidInput = 8, Io = 9, Internal = 10 }
+
+# The other plain enums, in the order of their declaration when they were
+# numbered.
+[items."Capability".numbers]
+Attributes = 0
+TexturePosition = 1
+SelectedScene = 2
+InstanceNames = 3
+Locking = 4
+Styles = 5
+ScreenTextDefaults = 6
+ScenePhotos = 7
+DimensionFonts = 8
+Preview = 9
+Watermarks = 10
+DynamicAttributes = 11
+SceneThumbnails = 12
+InstanceGuids = 13
+PersistentIds = 14
+SectionPlaneNames = 15
+SectionFill = 16
+LayerLineStyles = 17
+LayerFolders = 18
+GuideBounds = 19
+AntiAliasedTextures = 20
+DefinitionBehavior = 21
+CameraView = 22
+CameraTargetDistance = 23
+FontHeights = 24
+ScenePhotoSize = 25
+
+[items."CarriedFamily".numbers]
+CameraByte = 0
+PaintFlag = 1
+MetaString = 2
+OptionSet = 3
+LineColor = 4
+HistoryEntry = 5
+MaterialBlock = 6
+WatermarkImage = 7
+OldColor = 8
+StyleText = 9
+NestedBlock = 10
+MaterialSource = 11
+DisplayRecord = 12
+WorkingStyle = 13
+UndecodedField = 14
+FileLevelRecord = 15
+ArchiveEntry = 16
+Constant = 17
+
+[items."Container".numbers]
+Stream = 0
+Archive = 1
+Unknown = 2
+
+[items."DefinitionKind".numbers]
+Component = 0
+Group = 1
+Image = 2
+
+[items."Effect".numbers]
+Kept = 0
+Altered = 1
+Refused = 2
+NotObserved = 3
+
+[items."Feature".numbers]
+HatchPatterns = 0
+MaterialHatch = 1
+InstanceHatch = 2
+SectionHatch = 3
+RenderHatch = 4
+LayerFolders = 5
+CurrentStyle = 6
+ModifiedStyle = 7
+LayerLineStyles = 8
+LayerPageBehavior = 9
+Crs = 10
+PbrMaterials = 11
+OcclusionMaps = 12
+Environments = 13
+PageEnvironments = 14
+PageExtras = 15
+Snaps = 16
+Procedures = 17
+ProcedureKinds = 18
+DefaultSectionFillStyle = 19
+
+[items."FindingKind".numbers]
+NonPlanarFace = 0
+SelfCrossingLoop = 1
+HoleOutsideFace = 2
+DuplicateFace = 3
+ShortEdge = 4
+ZeroLengthEdge = 5
+CoincidentVertices = 6
+FaceWithoutArea = 7
+NormalDisagrees = 8
+OpenLoop = 9
+NonFiniteValue = 10
+SingularTransform = 11
+SelfPlacement = 12
+NameCharacters = 13
+DuplicateName = 14
+TextureWithoutSize = 15
+ZeroDirection = 16
+ArcOffChain = 17
+ArcNotCircular = 18
+ArcRadiusMismatch = 19
+Unwritable = 20
+Unchecked = 21
+
+[items."Leader".numbers]
+None = 0
+ViewBased = 1
+Pushpin = 2
+
+[items."Side".numbers]
+Front = 0
+Back = 1
+
+# No code outside the crate can make a `Finding`: the call reads `in_stream` or
+# `in_archive` of the object, by the container of the release.
+[items."Finding::effect"]
+shape = "effect_by_container"
+
+# --- names ---------------------------------------------------------------
+
+[items."Model::new"]
+names = { js = "constructor", python = "__init__" }
+
+[items."Model::thumbnail"]
+names = { js = "storedThumbnail", python = "stored_thumbnail" }
+
+[items."Model::add_dimension"]
+arg_names = { from = { python = "from_" } }
+
+[items."FileInfo"]
+names = { js = "InspectedFile", python = "InspectedFile" }
+
+# A kind's class has the plain name; its data takes the suffix the other
+# kinds' data has.
+[items."Classification"]
+names = { js = "ClassificationData", python = "ClassificationData" }
+
+[items."Environment"]
+names = { js = "EnvironmentData", python = "EnvironmentData" }
+
+[items."HatchPattern"]
+names = { js = "HatchPatternData", python = "HatchPatternData" }
+
+[items."Watermark"]
+names = { js = "WatermarkData", python = "WatermarkData" }
+
+# --- getters of the model against the JSON -------------------------------
+
+[items."Model::container"]
+json = "source.container"
+
+[items."Model::version"]
+json = "source.version"
+
+[items."Model::release"]
+json_none = "worked out from the version and the container"
+
+[items."Model::revision"]
+json = "source.revision"
+
+[items."Model::diagnostics"]
+json = "source.diagnostics"
+
+[items."Model::save_history"]
+json = "source.save_history"
+
+[items."Model::is_cut_short"]
+json = "source.is_cut_short"
+
+[items."Model::vertices"]
+json = "geometry.vertices"
+
+[items."Model::edges"]
+json = "geometry.edges"
+
+[items."Model::faces"]
+json = "geometry.faces"
+
+[items."Model::curves"]
+json = "geometry.curves"
+
+[items."Model::polylines"]
+json = "geometry.polylines"
+
+[items."Model::guide_points"]
+json = "geometry.guide_points"
+
+[items."Model::section_planes"]
+json = "geometry.section_planes"
+
+[items."Model::instances"]
+json = "geometry.instances"
+
+[items."Model::images"]
+json = "geometry.images"
+
+[items."Model::active_section_plane"]
+json = "geometry.active_section_plane"
+
+[items."Model::relationships"]
+json = "geometry.relationships"
+
+[items."Model::active_layer"]
+json = "model.active_layer"
+json_compare = "present"
+
+[items."Model::active_style"]
+json = "model.active_style"
+json_compare = "present"
+
+[items."Model::style_modified"]
+json_none = "it joins the stored flag with that of the current style"
+
+[items."Model::geo_location"]
+json_none = "it folds the stored flag into the location"
+
+[items."Model::attributes"]
+json_none = "the document holds one list for all owners, which the test filters by owner"
+
+[items."Model::limits"]
+json_none = "a limit is not the model's state"
+
+[items."Model::min_revision"]
+json_none = "worked out from the content"
+
+[items."Model::read_in_part"]
+json_none = "worked out from the diagnostics"
+
+[items."Model::features_used"]
+json_none = "worked out from the content"
+
+[items."Model::definition_count"]
+json_none = "a count"
+
+[items."Model::geometry_run_count"]
+json_none = "a count"
+
+[items."Model::default_layer"]
+json_none = "worked out from the layer links"
+
+# --- getters of the entities against the JSON ----------------------------
+
+[items."ClassificationRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."DimensionRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."EnvironmentRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."FontRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."GuideRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."HatchPatternRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."ProcedureRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."RadialDimensionRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."SnapRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."TextRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."WatermarkRef::data"]
+json = "."
+json_compare = "fields"
+
+[items."CurveRef::edges"]
+json_none = "held at the edges, as `curve`"
+
+[items."DefinitionRef::entities"]
+json_none = "the container's name"
+
+[items."DefinitionRef::instances"]
+json_none = "held at the placements, as `definition`"
+
+[items."FaceRef::holes"]
+json = "holes"
+json_compare = "vertices"
+
+[items."FaceRef::outer"]
+json = "outer"
+json_compare = "vertices"
+
+[items."FaceRef::texture"]
+json = "textures"
+json_compare = "first"
+
+[items."ImageRef::image"]
+json_none = "held at the material of the image's definition"
+
+[items."ImageRef::size"]
+json_none = "held at the material of the image's definition"
+
+[items."Model::validate"]
+json_none = "findings are worked out"
+
+[items."LayerFolderRef::folders"]
+json_compare = "ids"
+
+[items."SceneRef::environment"]
+json = "page_environment.environment"
+json_compare = "ref"
+
+[items."SceneRef::saves_environment"]
+json = "page_environment.saved"
+json_compare = "present"
+
+[items."LayerFolderRef::parent"]
+json_none = "held at the folder it is in, as `folders`"
+
+[items."LayerRef::folder"]
+json_none = "held at the folder, as `layers`"
+
+[items."MaterialRef::color"]
+json = "color"
+json_compare = "present"
+
+[items."MaterialRef::texture"]
+json = "texture"
+json_compare = "present"
+
+[items."MaterialRef::texture_average"]
+json = "texture_average"
+json_compare = "present"
+
+[items."SceneRef::style"]
+json_none = "worked out from `style_name`"
+
+# --- setters read back by a getter of another name -----------------------
+
+[items."MaterialMut::set_file_name"]
+getter = "MaterialRef::texture.file_name"
+coupled = "refused on a solid material"
+
+[items."MaterialMut::set_size"]
+getter = "MaterialRef::texture.size"
+coupled = "refused on a solid material"
+
+[items."MaterialMut::set_color_alpha"]
+getter = "MaterialRef::color.a"
+coupled = "refused on a solid material, whose color has an alpha to read"
+d9 = "skip"
+
+[items."SceneMut::set_hidden_folders"]
+getter = "SceneRef::page_extras.hidden_layer_folders"
+coupled = "refused on a scene that does not save its layers"
+d9 = "skip"
+
+[items."Model::set_procedure_kind_description"]
+getter = "Model::procedure_kinds.description"
+
+[items."SceneMut::set_delay_s"]
+getter = "SceneRef::page_extras.delay_s"
+
+[items."SceneMut::set_display_name"]
+getter = "SceneRef::page_extras.display_name"
+
+[items."SceneMut::set_transition_s"]
+getter = "SceneRef::page_extras.transition_s"
+
+# --- other coupled setters -----------------------------------------------
+
+[items."DefinitionMut::set_name"]
+coupled = "makes the name unique"
+
+[items."EnvironmentMut::set_name"]
+coupled = "makes the name unique"
+
+[items."HatchPatternMut::set_name"]
+coupled = "makes the name unique"
+
+[items."LayerMut::set_name"]
+coupled = "makes the name unique"
+
+[items."MaterialMut::set_name"]
+coupled = "makes the name unique"
+
+[items."SceneMut::set_name"]
+coupled = "makes the name unique"
+
+[items."StyleMut::set_name"]
+coupled = "makes the name unique, and renames the style in the scenes that name it"
+
+[items."EnvironmentMut::set_data"]
+coupled = "makes the name in the data unique"
+
+[items."HatchPatternMut::set_data"]
+coupled = "makes the name in the data unique"
+
+[items."DimensionMut::set_start"]
+coupled = "refuses an anchor on an entity of another container"
+
+[items."DimensionMut::set_end"]
+coupled = "refuses an anchor on an entity of another container"
+
+[items."TextMut::set_anchor"]
+coupled = "refuses an anchor on an entity of another container"
+
+[items."RadialDimensionMut::set_edge"]
+coupled = "refuses an edge of another container, and drops the stored arc"
+
+[items."InstanceMut::set_definition"]
+coupled = "refuses a cycle, and makes the placement a group when the definition is a group's"
+
+[items."MaterialMut::set_color"]
+coupled = "sets the average, and the second color, of a texture that is not colorized"
+
+[items."MaterialMut::set_opacity"]
+coupled = "sets the alpha of a solid material's color"
+
+[items."MaterialMut::set_texture"]
+spread = { texture = ["image", "size"] }
+coupled = "clears the stored average, and makes a solid material a textured one"
+
+[items."MaterialMut::set_colorized"]
+coupled = "refused on a solid material, which reads as not colorized; it also swaps the stored colors"
+d9 = "skip"
+
+[items."MaterialMut::set_texture_average"]
+coupled = "refused on a solid material; it also sets the color of a texture that is not colorized"
+
+[items."FaceMut::set_texture"]
+coupled = "replaces the first placement, or removes every one"
+
+[items."FaceMut::set_textures"]
+coupled = "sets what `texture` reads"
+
+[items."Model::set_active_style"]
+coupled = "renames the current-settings record"
+
+[items."Model::set_current_style"]
+coupled = "sets the modified flag"
+
+[items."Model::set_style_modified"]
+coupled = "sets the flag of the current-settings record"
+
+[items."Model::set_attributes"]
+coupled = "keeps the model's `GeoReference` when the list has none"
+
+[items."Model::set_point"]
+coupled = "refuses the place of another vertex of the container"
+
+[items."SceneMut::set_saved"]
+coupled = "adds or takes away the properties the bits name"
+
+[items."SceneMut::set_rendering"]
+coupled = "`None` takes the style's name away"
+
+[items."SceneMut::set_style"]
+coupled = "gives a scene with no display settings the style's"
+
+[items."SceneMut::set_hidden_layers"]
+coupled = "`None` takes the hidden layer folders away"
+
+[items."SceneMut::set_environment"]
+coupled = "`None` stops saving the property"
+
+[items."SceneMut::set_stream_flags"]
+coupled = "refuses the bits that `saved` holds"
+
+[items."MaterialRef::is_image_material"]
+json_none = "worked out from the faces of the image definitions"
+
+[items."MaterialRef::texture_second_color"]
+json = "texture_second_color"
+json_compare = "present"
+
+[items."MaterialMut::set_texture_second_color"]
+coupled = "refused on a solid material and on a colorized texture; it is the color where no average is stored"
+
+# --- arguments whose name says little -------------------------------------
+
+[items."detect_container"]
+arg_names = { d = { c = "data", js = "data", python = "data" } }
+
+[items."verify_with"]
+arg_names = { d = { c = "data", js = "data", python = "data" } }
+
+[items."verify"]
+arg_names = { d = { c = "data", js = "data", python = "data" } }
+
+# --- getters that fill in ------------------------------------------------
+
+[items."LayerRef::page_behavior"]
+json_compare = "present"

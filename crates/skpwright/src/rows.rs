@@ -37,20 +37,24 @@ struct Taken {
     hatch: Vec<usize>,
 }
 
+/// The name a row gives the definition of `defref`.
+pub(crate) fn definition_of(raw: &RawModel, defref: u32) -> Option<&str> {
+    let links = &raw.definition_links;
+    links
+        .binary_search_by_key(&defref, |l| l.0)
+        .ok()
+        .and_then(|at| links.get(at))
+        .and_then(|link| raw.definitions.get(link.1))
+        .map(|d| d.name.as_str())
+}
+
 /// The row of a placement that has none. It has no name, so no writer
 /// takes anything from it.
 fn row_of(raw: &RawModel, p: &PlacedInstance) -> Instance {
     let [_, _, _, _, _, _, _, _, _, x, y, z, _] = p.transform;
-    let links = &raw.definition_links;
-    let definition = links
-        .binary_search_by_key(&p.defref, |l| l.0)
-        .ok()
-        .and_then(|at| links.get(at))
-        .and_then(|link| raw.definitions.get(link.1))
-        .map(|d| d.name.clone());
     Instance {
         pid: p.pid,
-        definition,
+        definition: definition_of(raw, p.defref).map(str::to_owned),
         defref: p.defref,
         offset: 0,
         translation_m: [x, y, z].map(|t| t / INCH),
@@ -66,6 +70,56 @@ fn row_of(raw: &RawModel, p: &PlacedInstance) -> Instance {
         receives_shadows: Some(p.receives_shadows),
         locked: Some(p.locked),
     }
+}
+
+/// The translation a file's reader gives the row of a placement, rounded.
+pub(crate) fn translation_as_read(transform: &[f64; 13]) -> [f64; 3] {
+    let [_, _, _, _, _, _, _, _, _, x, y, z, _] = *transform;
+    [x, y, z].map(|t| (t / INCH * 1e5).round() / 1e5)
+}
+
+/// The row a file's reader makes of a placement; a row read from JSON is this
+/// one unless the document says otherwise.
+pub(crate) fn row_as_read(raw: &RawModel, p: &PlacedInstance, name: Option<String>) -> Instance {
+    Instance {
+        translation_m: translation_as_read(&p.transform),
+        name,
+        ..row_of(raw, p)
+    }
+}
+
+/// Whether `row` is [`row_as_read`] of the placement and its own name, but
+/// for `offset`, which is no state. Nothing is copied: many rows can share
+/// one long name.
+pub(crate) fn is_as_read(raw: &RawModel, p: &PlacedInstance, row: &Instance) -> bool {
+    let Instance {
+        pid,
+        definition,
+        defref,
+        offset: _,
+        translation_m,
+        transform,
+        material,
+        name: _,
+        is_group,
+        hidden,
+        layer,
+        slot,
+        guid,
+        casts_shadows,
+        receives_shadows,
+        locked,
+    } = row;
+    let read = translation_as_read(&p.transform);
+    transform.map(f64::to_bits) == p.transform.map(f64::to_bits)
+        && translation_m.map(f64::to_bits) == read.map(f64::to_bits)
+        && (*pid, *defref, *slot) == (p.pid, p.defref, p.slot)
+        && (*material, *layer) == (Some(p.material), Some(p.layer))
+        && (*is_group, *hidden, *locked) == (Some(p.is_group), Some(p.hidden), Some(p.locked))
+        && *casts_shadows == Some(p.casts_shadows)
+        && *receives_shadows == Some(p.receives_shadows)
+        && *guid == p.guid
+        && definition.as_deref() == definition_of(raw, p.defref)
 }
 
 impl Model {

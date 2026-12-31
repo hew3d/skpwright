@@ -9,6 +9,10 @@ WebAssembly. It is clean-room: no SketchUp code or SDK is involved. It
 has no dependencies and runs in Node 22 or later and in browsers. A
 file is read and converted in memory; nothing is sent anywhere.
 
+The package has the whole API of the library: read a file, build or
+change a model, check it, write it, and print it as a JSON document
+that loads back as the same model.
+
 ```
 npm install skpwright
 ```
@@ -28,7 +32,76 @@ for (const note of notes) console.warn(note);
 model.free();
 ```
 
+## Build and change a model
+
+```js
+import { readFileSync, writeFileSync } from "node:fs";
+import { Model, open } from "skpwright";
+
+const model = open(readFileSync("house.skp"));
+for (const layer of model.layers()) console.log(layer.id(), layer.name());
+
+const red = model.addMaterial("Red", { r: 200, g: 30, b: 30, a: 255 });
+const face = model.addFace("root", [[0, 0, 0], [40, 0, 0], [40, 40, 0], [0, 40, 0]], []);
+model.face(face).setFrontMaterial(red);
+
+const { bytes, notes } = model.toBytes({ release: "2017" });
+writeFileSync("house-2017.skp", bytes);
+model.free();
+```
+
+Every call of the Rust API has the same name here in camel case, and
+`types/skpwright.d.ts` declares each with its description. The
+[guide](https://github.com/hew3d/skpwright/blob/main/docs/SDK.md)
+describes them by task.
+
+- `new Model()` is an empty model. `open(bytes)` and
+  `Model.parse(bytes)` read a file.
+- A kind of entity is a class: `Material`, `Layer`, `Face`.
+  `model.material(id)` returns one or `undefined`, and
+  `model.materials()` returns them all. Its getters and setters are
+  methods: `layer.name()`, `layer.setName("Walls")`.
+- A handle is its text, `"material:7"` or `"face:4/3"`. An entity list
+  is `"root"` or `"definition:4"`.
+- A struct is a plain object with the keys of the JSON document:
+  `{ r, g, b, a }`.
+- `model.validate()` returns what SketchUp would refuse or change.
+  `toBytes` checks the model first; `{ unchecked: true }` skips the
+  check.
+- `Transform`, `Color`, `Release` and the other value types are objects
+  that hold their functions: `Transform.translation([1, 0, 0])`,
+  `Release.latest()`.
+
+Lengths are in inches. `INCHES_PER_METER` converts.
+
+## JSON
+
+```js
+const text = model.toJson();
+const { model: again, notes, labels } = Model.fromJson(text);
+```
+
+`toJson()` prints the model as one JSON document, in inches, with every
+image inside as base64. `Model.fromJson(text)` loads it back: the
+loaded model writes the same file. `labels` maps each `"id"` of the
+document to the handle made for it. The schema is
+`skpwright/skpwright.schema.json`.
+
+- A document can be edited or written by hand. One that does not fit
+  the schema throws with the place in it:
+  `/materials/0: the key "name" is missing`.
+- `toJsonWith({ binary: false })` prints each byte value as its length.
+  That document does not load.
+- The document's `carried` string holds what the file had that no key
+  shows. It is for the version of the package that wrote it, and a
+  load ignores it, with a note, once an element is added, removed or
+  moved.
+- A JavaScript string holds about 512 million characters. For a larger
+  document use `toJsonBytes()` and pass a `Uint8Array` to `fromJson`.
+
 ## Interface
+
+The calls of the first versions are unchanged.
 
 | | |
 |---|---|
@@ -36,13 +109,13 @@ model.free();
 | `targets()` | the name of every release a file can be written for, oldest first |
 | `inspect(bytes)` | a `FileInfo`, without building a model |
 | `open(bytes)` | a `Model` |
-| `model.info` | the `FileInfo` of the file it was read from |
+| `model.info` | the `FileInfo` of the file it was read from; `null` in each place for a model that was not read from a file |
 | `model.defaultTarget()` | `"2027"`, the default target, whatever the file |
 | `model.convert(target, env?)` | `{ bytes, notes, target }` |
-| `model.toJson()` | the whole model as JSON text |
-| `model.meshJson()` | meshes and the composed scene as JSON text |
+| `model.toJson()` | the model as a JSON document |
+| `model.meshJson()` | meshes and the composed scene as JSON text, in meters |
 | `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `undefined` when it has neither |
-| `model.free()` | release the model's memory now; without it the memory is released when the garbage collector finalizes the object, at a time it chooses |
+| `model.free()` | release the model's memory now; every later call on it and on its entity objects throws. Without it the memory is released when the garbage collector finalizes the object, at a time it chooses |
 
 `bytes` is a `Uint8Array`; a Node `Buffer` is one.
 
@@ -75,11 +148,22 @@ and a `bigint` seed. With both given, the same model and target write
 the same bytes. Without them the save time is the current time and the
 seed comes from `crypto.getRandomValues`.
 
+`model.toBytes(options?)` is the same write with typed notes: each has
+a `kind`, a `count`, a `subject` and the `message`. Its options are
+`{ release, env: { unix_time, seed }, unchecked }`, each optional.
+
 ## Errors
 
-Every failure throws an `Error`. An unknown target name gives
+Every failure throws a `SkpwrightError`, an `Error` with a `kind`:
+`"not_sketch_up"`, `"unsupported_release"`, `"truncated"`, `"damaged"`,
+`"limit"`, `"invalid_model"`, `"no_such_entity"`, `"invalid_input"`,
+`"io"` or `"internal"`. An unknown target name gives
 `unknown target "<name>"`. Bytes that are not a SketchUp file give
 `not a SketchUp file`. Any other message is the library's.
+
+`open`, `Model.parse` and `Model.fromJson` take
+`{ work, memory }` as a last argument: limits on the work and the
+memory of a read. A read that passes one throws with kind `"limit"`.
 
 ## Builds
 

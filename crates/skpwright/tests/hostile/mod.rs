@@ -6,6 +6,12 @@
 //! overflow, a failed assertion, a timeout or running out of memory is a
 //! find; a typed error is not.
 //!
+//! The input of [`json`] is the text of a JSON document. After a 0 byte,
+//! which no JSON text holds, may come the packed values of its carried
+//! section, which are then sealed and put into the document: a section that
+//! is changed in the text fails its checksum, so what reads the values is
+//! never reached that way.
+//!
 //! The first byte of the input of [`parse`], [`roundtrip`] and [`use_model`]
 //! selects a framing:
 //!
@@ -272,6 +278,30 @@ pub fn use_model(input: &[u8]) {
         let _ = doc.repack();
         let _ = doc.to_bytes();
         edit_document(&mut doc, model.ok().as_ref());
+    }
+}
+
+// ------------------------------------------------------------------- json
+
+/// The JSON document an input of [`json`] stands for.
+pub fn document(input: &[u8]) -> Option<Cow<'_, str>> {
+    let mut parts = input.splitn(2, |&b| b == 0);
+    let text = std::str::from_utf8(parts.next()?).ok()?;
+    let sealed = parts.next().and_then(|packed| {
+        skpwright::unstable::document_with_section(text, packed, &fuzz_limits())
+    });
+    // A text the section does not go into is loaded as it is.
+    Some(sealed.map_or(Cow::Borrowed(text), Cow::Owned))
+}
+
+/// Load the input as a JSON document, then every read-side call on the
+/// model.
+pub fn json(input: &[u8]) {
+    let Some(text) = document(input) else {
+        return;
+    };
+    if let Ok(loaded) = Model::from_json_with(&text, &fuzz_limits()) {
+        read_side(&loaded.model);
     }
 }
 

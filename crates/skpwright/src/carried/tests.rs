@@ -1442,3 +1442,76 @@ fn option_sets_of_one_name_past_the_repeat_limit_are_refused() {
     assert!(with(2).is_ok());
     assert_eq!(with(300).unwrap_err().kind(), crate::ErrorKind::Limit);
 }
+
+/// The check of the positions asks for each owner's dictionaries once, not
+/// once a block: a document can hold any number of both.
+#[test]
+fn many_nested_blocks_of_one_owner_are_checked_in_one_pass() {
+    const N: usize = 150_000;
+    let one = |_| Attributes {
+        owner: Owner::Model,
+        dictionaries: vec![Dictionary::default()],
+    };
+    let mut m = RawModel {
+        dictionaries: (0..N).map(one).collect(),
+        ..Default::default()
+    };
+    let value = NestedBlock {
+        payload: Vec::new(),
+        unknown: false,
+        loose: false,
+    };
+    let print = Print::of(&());
+    let mut block = |i| {
+        let value = value.clone();
+        m.carried
+            .nested
+            .insert((Owner::Model, i), Kept { print, value });
+    };
+    (0..N).for_each(&mut block);
+    let start = std::time::Instant::now();
+    m.carried.check_positions(&m).unwrap();
+    // A scan of the list for each block takes minutes unoptimized, and
+    // tens of seconds optimized.
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    let kept = Kept { print, value };
+    m.carried.nested.insert((Owner::Model, N), kept);
+    let past = m.carried.check_positions(&m).unwrap_err();
+    assert!(past.contains(&format!("holds {N} dictionaries")), "{past}");
+}
+
+/// An entity without an id in a document gets one past those of the edges
+/// that only the carried section holds, as `add_*` gives it.
+#[test]
+fn an_id_minted_in_a_document_is_past_those_of_carried_edges() {
+    let mut m = Model::from_raw(file(FILES[0]));
+    let guide = m
+        .add_guide(
+            Entities::Root,
+            [1.0, 2.0, 3.0],
+            [0.0, 0.0, 1.0],
+            GuideData::default(),
+        )
+        .unwrap();
+    let given = m.guide(guide).unwrap().persistent_id();
+    let edge = EndlessEdge {
+        pid: m.raw.max_pid() + 40,
+        flags: 0x06,
+        layer: 0,
+        material: 0,
+    };
+    let print = crate::archive_build::container_prints(&m.raw)[0];
+    let field = OpaqueField::EdgeWithoutVertices;
+    (m.raw.carried).read_opaque_entity(field, print, 0, OpaqueValue::Edge(edge));
+    let json = m.to_json();
+    let text = json.replace(&format!("\"persistent_id\":{given},"), "");
+    assert_eq!(
+        json.len(),
+        text.len() + format!("\"persistent_id\":{given},").len()
+    );
+    let loaded = Model::from_json(&text).unwrap();
+    assert_eq!(loaded.notes, []);
+    let m = loaded.model;
+    let last = m.guides(Entities::Root).last().unwrap();
+    assert_eq!(m.guide(last).unwrap().persistent_id(), edge.pid + 1);
+}

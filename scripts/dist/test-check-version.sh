@@ -9,7 +9,7 @@ V="$(workspace_version)"
 BAD=9.9.9
 FILES="Cargo.toml Cargo.lock
 crates/skpwright/Cargo.toml crates/skpwright-cli/Cargo.toml
-crates/skpwright-capi/Cargo.toml
+crates/skpwright-capi/Cargo.toml crates/skpwright-apigen/Cargo.toml
 bindings/wasm/Cargo.toml bindings/wasm/Cargo.lock
 bindings/python/Cargo.toml bindings/python/Cargo.lock
 bindings/python/pyproject.toml"
@@ -78,6 +78,10 @@ for file in crates/skpwright-cli/Cargo.toml crates/skpwright-capi/Cargo.toml \
     check fail "pin in $file"
 done
 
+fixture
+edit crates/skpwright-apigen/Cargo.toml '/^publish = false$/d'
+check fail "apigen open to publishing"
+
 for file in bindings/wasm/Cargo.toml bindings/python/Cargo.toml bindings/python/pyproject.toml; do
     fixture
     edit "$file" "s/^version = \"$V\"/version = \"$BAD\"/"
@@ -86,6 +90,7 @@ done
 
 # A version bump that did not relock: one lock entry left behind.
 for pair in Cargo.lock:skpwright Cargo.lock:skpwright-cli Cargo.lock:skpwright-capi \
+    Cargo.lock:skpwright-apigen \
     bindings/wasm/Cargo.lock:skpwright bindings/wasm/Cargo.lock:skpwright-wasm \
     bindings/python/Cargo.lock:skpwright bindings/python/Cargo.lock:skpwright-python; do
     fixture

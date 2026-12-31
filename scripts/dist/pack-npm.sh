@@ -25,6 +25,7 @@ rm -f "$archive"
 
 listing="$(tar -tzf "$archive")"
 for entry in package.json README.md LICENSE types/skpwright.d.ts \
+    skpwright.schema.json \
     node/index.mjs node/skpwright.js node/skpwright_bg.wasm \
     bundler/skpwright.js bundler/skpwright_bg.wasm \
     web/skpwright.js web/skpwright_bg.wasm; do

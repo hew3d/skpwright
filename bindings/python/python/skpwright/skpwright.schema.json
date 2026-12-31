@@ -1,0 +1,7979 @@
+{
+  "$defs": {
+    "anchor": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "stored": {
+              "additionalProperties": false,
+              "properties": {
+                "point": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "meters": {
+                      "items": {
+                        "$ref": "#/$defs/number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "meters"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "point"
+              ],
+              "type": "object"
+            },
+            "type": {
+              "const": "none"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "point"
+            },
+            "value": {
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/reference"
+            },
+            "path": {
+              "items": {
+                "$ref": "#/$defs/reference"
+              },
+              "type": "array"
+            },
+            "stored": {
+              "additionalProperties": false,
+              "properties": {
+                "point": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "meters": {
+                      "items": {
+                        "$ref": "#/$defs/number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "meters"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "point"
+              ],
+              "type": "object"
+            },
+            "type": {
+              "const": "vertex"
+            }
+          },
+          "required": [
+            "entity",
+            "path",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/reference"
+            },
+            "path": {
+              "items": {
+                "$ref": "#/$defs/reference"
+              },
+              "type": "array"
+            },
+            "stored": {
+              "additionalProperties": false,
+              "properties": {
+                "point": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "meters": {
+                      "items": {
+                        "$ref": "#/$defs/number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "meters"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "point"
+              ],
+              "type": "object"
+            },
+            "type": {
+              "const": "edge_midpoint"
+            }
+          },
+          "required": [
+            "entity",
+            "path",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/reference"
+            },
+            "path": {
+              "items": {
+                "$ref": "#/$defs/reference"
+              },
+              "type": "array"
+            },
+            "stored": {
+              "additionalProperties": false,
+              "properties": {
+                "point": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "meters": {
+                      "items": {
+                        "$ref": "#/$defs/number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "meters"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "point"
+              ],
+              "type": "object"
+            },
+            "type": {
+              "const": "arc_center"
+            }
+          },
+          "required": [
+            "entity",
+            "path",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/reference"
+            },
+            "parameter": {
+              "$ref": "#/$defs/number"
+            },
+            "path": {
+              "items": {
+                "$ref": "#/$defs/reference"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "on_edge"
+            }
+          },
+          "required": [
+            "entity",
+            "parameter",
+            "path",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "$ref": "#/$defs/reference"
+            },
+            "path": {
+              "items": {
+                "$ref": "#/$defs/reference"
+              },
+              "type": "array"
+            },
+            "point": {
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "type": {
+              "const": "on_face"
+            }
+          },
+          "required": [
+            "entity",
+            "path",
+            "point",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "first": {
+              "$ref": "#/$defs/reference"
+            },
+            "first_path": {
+              "items": {
+                "$ref": "#/$defs/reference"
+              },
+              "type": "array"
+            },
+            "point": {
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "second": {
+              "$ref": "#/$defs/reference"
+            },
+            "second_path": {
+              "items": {
+                "$ref": "#/$defs/reference"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "edges_meet"
+            }
+          },
+          "required": [
+            "first",
+            "first_path",
+            "point",
+            "second",
+            "second_path",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "entity": {
+              "anyOf": [
+                {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "kind": {
+              "default": 0,
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "path": {
+              "default": [],
+              "items": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "point": {
+              "default": [
+                0,
+                0,
+                0
+              ],
+              "description": "Inches, stored as meters: each divided by 39.37007874015748. Of kind 5 the first is a parameter, not a length.",
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            "second": {
+              "anyOf": [
+                {
+                  "maximum": 4294967295,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "second_path": {
+              "default": [],
+              "items": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "stored": {
+              "additionalProperties": false,
+              "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+              "properties": {
+                "point": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "meters": {
+                      "items": {
+                        "$ref": "#/$defs/number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    "twin": {
+                      "items": {
+                        "items": {
+                          "$ref": "#/$defs/number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "meters"
+                  ],
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "type": {
+              "const": "other"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "animation": {
+      "additionalProperties": false,
+      "properties": {
+        "delay_s": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "loop_slideshow": {
+          "default": false,
+          "type": "boolean"
+        },
+        "transition_s": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "transitions": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "arc": {
+      "additionalProperties": false,
+      "properties": {
+        "center": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "description": "Inches, stored as meters: divided by 39.37007874015748.",
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "end_rad": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "normal": {
+          "default": [
+            0,
+            0,
+            1
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "radius": {
+          "$ref": "#/$defs/number",
+          "default": 0,
+          "description": "Inches, stored as meters: divided by 39.37007874015748."
+        },
+        "start_rad": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "stored": {
+          "additionalProperties": false,
+          "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+          "properties": {
+            "angles": {
+              "additionalProperties": false,
+              "properties": {
+                "twin": {
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "twin"
+              ],
+              "type": "object"
+            },
+            "center": {
+              "additionalProperties": false,
+              "properties": {
+                "meters": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "twin": {
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "meters"
+              ],
+              "type": "object"
+            },
+            "radius": {
+              "additionalProperties": false,
+              "properties": {
+                "meters": {
+                  "$ref": "#/$defs/number"
+                },
+                "twin": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "meters"
+              ],
+              "type": "object"
+            },
+            "x_axis": {
+              "additionalProperties": false,
+              "properties": {
+                "meters": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "twin": {
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "meters"
+              ],
+              "type": "object"
+            },
+            "y_axis": {
+              "additionalProperties": false,
+              "properties": {
+                "meters": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "twin": {
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "meters"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "x_axis": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "description": "Inches, stored as meters: divided by 39.37007874015748.",
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "y_axis": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "description": "Inches, stored as meters: divided by 39.37007874015748.",
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "axes": {
+      "additionalProperties": false,
+      "properties": {
+        "origin": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "description": "Inches, stored as meters: divided by 39.37007874015748.",
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "stored": {
+          "additionalProperties": false,
+          "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+          "properties": {
+            "origin": {
+              "additionalProperties": false,
+              "properties": {
+                "meters": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "twin": {
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "meters"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "x": {
+          "default": [
+            1,
+            0,
+            0
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "y": {
+          "default": [
+            0,
+            1,
+            0
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "z": {
+          "default": [
+            0,
+            0,
+            1
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "behavior": {
+      "additionalProperties": false,
+      "properties": {
+        "always_faces_camera": {
+          "default": false,
+          "type": "boolean"
+        },
+        "cuts_opening": {
+          "default": false,
+          "type": "boolean"
+        },
+        "extra": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "glue_plane": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "glues_to_surface": {
+          "default": false,
+          "type": "boolean"
+        },
+        "shadows_face_sun": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "bytes": {
+      "anyOf": [
+        {
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "omitted": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "omitted"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "Bytes as base64. A document written without its byte values has the length in their place, and does not load."
+    },
+    "camera": {
+      "additionalProperties": false,
+      "properties": {
+        "aspect_ratio": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "eye": {
+          "default": [
+            -157.48031496062993,
+            -236.2204724409449,
+            137.79527559055117
+          ],
+          "description": "Inches, stored as meters: divided by 39.37007874015748.",
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "fov_deg": {
+          "$ref": "#/$defs/number",
+          "default": 35
+        },
+        "image_width": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "offset_2d": {
+          "default": [
+            0,
+            0
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "parallel_height": {
+          "$ref": "#/$defs/number",
+          "default": 133,
+          "description": "Inches, stored as meters: divided by 39.37007874015748."
+        },
+        "perspective": {
+          "default": true,
+          "type": "boolean"
+        },
+        "scale_2d": {
+          "$ref": "#/$defs/number",
+          "default": 1
+        },
+        "stored": {
+          "additionalProperties": false,
+          "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+          "properties": {
+            "direction": {
+              "additionalProperties": false,
+              "properties": {
+                "direction": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "eye": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "target": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "direction",
+                "eye",
+                "target"
+              ],
+              "type": "object"
+            },
+            "eye": {
+              "additionalProperties": false,
+              "properties": {
+                "meters": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "twin": {
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "meters"
+              ],
+              "type": "object"
+            },
+            "parallel_height": {
+              "additionalProperties": false,
+              "properties": {
+                "meters": {
+                  "$ref": "#/$defs/number"
+                },
+                "twin": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "meters"
+              ],
+              "type": "object"
+            },
+            "target": {
+              "additionalProperties": false,
+              "properties": {
+                "meters": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "twin": {
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "meters"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "target": {
+          "default": [
+            0,
+            0,
+            19.68503937007874
+          ],
+          "description": "Inches, stored as meters: divided by 39.37007874015748.",
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "two_point_perspective": {
+          "default": false,
+          "type": "boolean"
+        },
+        "undecoded": {
+          "additionalProperties": false,
+          "description": "Stored fields of unknown meaning, kept for a write.",
+          "properties": {
+            "undecoded": {
+              "default": [
+                1,
+                1000
+              ],
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "up": {
+          "default": [
+            0,
+            0,
+            1
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "color": {
+      "additionalProperties": false,
+      "properties": {
+        "a": {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "b": {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "g": {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "r": {
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "g",
+        "r"
+      ],
+      "type": "object"
+    },
+    "coordinate_reference": {
+      "additionalProperties": false,
+      "properties": {
+        "calibration_file_name": {
+          "default": "",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "eastings": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "geodetic_datum": {
+          "default": "",
+          "type": "string"
+        },
+        "height": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "map_projection": {
+          "default": "",
+          "type": "string"
+        },
+        "map_unit": {
+          "default": "",
+          "type": "string"
+        },
+        "map_unit_meters": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "map_zone": {
+          "default": "",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "northings": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "scale": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "tgl_id": {
+          "default": "",
+          "type": "string"
+        },
+        "unknown": {
+          "default": [],
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "value": {
+                "$ref": "#/$defs/bytes"
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "vertical_datum": {
+          "default": "",
+          "type": "string"
+        },
+        "x_axis": {
+          "default": [
+            0,
+            0
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "current_style": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "modified": {
+          "default": false,
+          "type": "boolean"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "diagnostic": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "class": {
+              "type": "string"
+            },
+            "resumed_at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "resync"
+            }
+          },
+          "required": [
+            "at",
+            "class",
+            "resumed_at",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "truncated"
+            }
+          },
+          "required": [
+            "at",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "bytes": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "class": {
+              "type": "string"
+            },
+            "type": {
+              "const": "skipped"
+            }
+          },
+          "required": [
+            "at",
+            "bytes",
+            "class",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "bytes": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "unread_value"
+            }
+          },
+          "required": [
+            "at",
+            "bytes",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "level": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "owner": {
+              "$ref": "#/$defs/owner"
+            },
+            "type": {
+              "const": "dictionary_nesting"
+            }
+          },
+          "required": [
+            "level",
+            "owner",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/run_filter_reason"
+            },
+            "start": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "run_filtered"
+            }
+          },
+          "required": [
+            "reason",
+            "start",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "heuristic_framing"
+            }
+          },
+          "required": [
+            "at",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "heuristic_anchor"
+            }
+          },
+          "required": [
+            "at",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "definitions": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "heuristic_linkage"
+            }
+          },
+          "required": [
+            "definitions",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "whole_file"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "type": {
+              "const": "whole_file_refused"
+            }
+          },
+          "required": [
+            "detail",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "base": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "continuous_walk"
+            }
+          },
+          "required": [
+            "base",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "detail": {
+              "type": "string"
+            },
+            "stage": {
+              "type": "string"
+            },
+            "type": {
+              "const": "continuous_fallback"
+            }
+          },
+          "required": [
+            "at",
+            "detail",
+            "stage",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "class": {
+              "type": "string"
+            },
+            "slot": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "pad_slot_bound"
+            }
+          },
+          "required": [
+            "class",
+            "slot",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "declared": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "extracted": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "material_link_fallback"
+            }
+          },
+          "required": [
+            "declared",
+            "extracted",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "unresolved_shared_texture"
+            }
+          },
+          "required": [
+            "count",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "header": {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "meta": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "revision_mismatch"
+            }
+          },
+          "required": [
+            "header",
+            "meta",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "read_as": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "revision": {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "newer_revision"
+            },
+            "unknown_records": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "read_as",
+            "revision",
+            "type",
+            "unknown_records"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "detail": {
+              "type": "string"
+            },
+            "type": {
+              "const": "malformed_meta"
+            }
+          },
+          "required": [
+            "detail",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "len": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "slack_after_last_record"
+            }
+          },
+          "required": [
+            "at",
+            "len",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "bytes": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "unknown_code_page"
+            }
+          },
+          "required": [
+            "at",
+            "bytes",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "at": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "class": {
+              "type": "string"
+            },
+            "count": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "unusual_value"
+            }
+          },
+          "required": [
+            "at",
+            "class",
+            "count",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "len": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "earlier_copy"
+            }
+          },
+          "required": [
+            "len",
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "dictionary": {
+      "additionalProperties": false,
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/$defs/dictionary"
+          },
+          "type": "array"
+        },
+        "entries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "$ref": "#/$defs/value"
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "flag": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "dimension_defaults": {
+      "additionalProperties": false,
+      "properties": {
+        "aligned": {
+          "default": false,
+          "type": "boolean"
+        },
+        "arrow": {
+          "default": 1,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "color": {
+          "$ref": "#/$defs/color",
+          "default": {
+            "a": 255,
+            "b": 63,
+            "g": 63,
+            "r": 63
+          }
+        },
+        "font": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hide_foreshortened": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hide_small": {
+          "default": false,
+          "type": "boolean"
+        },
+        "highlight_non_associated": {
+          "default": false,
+          "type": "boolean"
+        },
+        "radius_prefix": {
+          "default": true,
+          "type": "boolean"
+        },
+        "text_position": {
+          "default": 3,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "environment_image": {
+      "additionalProperties": false,
+      "properties": {
+        "file_name": {
+          "default": "",
+          "type": "string"
+        },
+        "id": {
+          "default": 1,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "face_texture": {
+      "additionalProperties": false,
+      "properties": {
+        "back": {
+          "default": [
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 9,
+          "minItems": 9,
+          "type": "array"
+        },
+        "back_extra": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "back_pins": {
+          "default": [],
+          "items": {
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "flags": {
+          "default": [
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "front": {
+          "default": [
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 9,
+          "minItems": 9,
+          "type": "array"
+        },
+        "front_extra": {
+          "default": [
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "front_pins": {
+          "default": [],
+          "items": {
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 4,
+            "minItems": 4,
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "file_image": {
+      "additionalProperties": false,
+      "properties": {
+        "bytes": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "geometry": {
+      "additionalProperties": false,
+      "properties": {
+        "active_section_plane": {
+          "$ref": "#/$defs/reference"
+        },
+        "curve_members": {
+          "items": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "curves": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "arc": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/arc"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "description": "The label of the element, unique in the document.",
+                "type": "string"
+              },
+              "members": {
+                "anyOf": [
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "persistent_id": {
+                "default": 0,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "edges": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "casts_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "curve": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "ends": {
+                "items": {
+                  "$ref": "#/$defs/reference"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "hidden": {
+                "default": false,
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The label of the element, unique in the document.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/reference"
+              },
+              "material": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "persistent_id": {
+                "default": 0,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "receives_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "smooth": {
+                "default": false,
+                "type": "boolean"
+              },
+              "soft": {
+                "default": false,
+                "type": "boolean"
+              },
+              "textures": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/face_texture"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "ends"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "faces": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "back_material": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "casts_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "front_material": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hidden": {
+                "default": false,
+                "type": "boolean"
+              },
+              "holes": {
+                "items": {
+                  "items": {
+                    "$ref": "#/$defs/reference"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "id": {
+                "description": "The label of the element, unique in the document.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/reference"
+              },
+              "normal": {
+                "default": [
+                  0,
+                  0,
+                  1
+                ],
+                "items": {
+                  "$ref": "#/$defs/number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "outer": {
+                "items": {
+                  "$ref": "#/$defs/reference"
+                },
+                "type": "array"
+              },
+              "persistent_id": {
+                "default": 0,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "receives_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "textures": {
+                "default": [],
+                "items": {
+                  "$ref": "#/$defs/face_texture"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "outer"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "guide_points": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "anchor": {
+                "default": [
+                  0,
+                  0,
+                  0
+                ],
+                "description": "Inches, stored as meters: times 0.0254.",
+                "items": {
+                  "$ref": "#/$defs/number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "casts_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "hidden": {
+                "default": false,
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The label of the element, unique in the document.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/reference"
+              },
+              "material": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "persistent_id": {
+                "default": 0,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "point": {
+                "default": [
+                  0,
+                  0,
+                  0
+                ],
+                "description": "Inches, stored as meters: times 0.0254.",
+                "items": {
+                  "$ref": "#/$defs/number"
+                },
+                "maxItems": 3,
+                "minItems": 3,
+                "type": "array"
+              },
+              "receives_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "stored": {
+                "additionalProperties": false,
+                "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+                "properties": {
+                  "anchor": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "meters": {
+                        "items": {
+                          "$ref": "#/$defs/number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "twin": {
+                        "items": {
+                          "items": {
+                            "$ref": "#/$defs/number"
+                          },
+                          "maxItems": 3,
+                          "minItems": 3,
+                          "type": "array"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "meters"
+                    ],
+                    "type": "object"
+                  },
+                  "point": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "meters": {
+                        "items": {
+                          "$ref": "#/$defs/number"
+                        },
+                        "maxItems": 3,
+                        "minItems": 3,
+                        "type": "array"
+                      },
+                      "twin": {
+                        "items": {
+                          "items": {
+                            "$ref": "#/$defs/number"
+                          },
+                          "maxItems": 3,
+                          "minItems": 3,
+                          "type": "array"
+                        },
+                        "maxItems": 2,
+                        "minItems": 2,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "meters"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              "undecoded": {
+                "additionalProperties": false,
+                "description": "Stored fields of unknown meaning, kept for a write.",
+                "properties": {
+                  "flag": {
+                    "default": 1,
+                    "maximum": 255,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "point"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "images": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "casts_shadows": {
+                "default": false,
+                "type": "boolean"
+              },
+              "definition": {
+                "$ref": "#/$defs/reference"
+              },
+              "guid": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hidden": {
+                "default": false,
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The label of the element, unique in the document.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/reference"
+              },
+              "locked": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "material": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "persistent_id": {
+                "default": 0,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "receives_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "transform": {
+                "default": [
+                  1,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  1
+                ],
+                "items": {
+                  "$ref": "#/$defs/number"
+                },
+                "maxItems": 13,
+                "minItems": 13,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "definition",
+              "transform"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "instances": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "casts_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "definition": {
+                "$ref": "#/$defs/reference"
+              },
+              "guid": {
+                "default": "",
+                "type": "string"
+              },
+              "hatch": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hidden": {
+                "default": false,
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The label of the element, unique in the document.",
+                "type": "string"
+              },
+              "is_group": {
+                "description": "Whether the placement is of a group. Where the key is absent it is true when the definition is a group, and false otherwise.",
+                "type": "boolean"
+              },
+              "layer": {
+                "$ref": "#/$defs/reference"
+              },
+              "locked": {
+                "default": false,
+                "type": "boolean"
+              },
+              "material": {
+                "$ref": "#/$defs/reference"
+              },
+              "name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "persistent_id": {
+                "default": 0,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "receives_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "slot": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "transform": {
+                "default": [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "items": {
+                  "$ref": "#/$defs/number"
+                },
+                "maxItems": 13,
+                "minItems": 13,
+                "type": "array"
+              }
+            },
+            "required": [
+              "id",
+              "definition",
+              "transform"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "polylines": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "casts_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "hidden": {
+                "default": false,
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The label of the element, unique in the document.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/reference"
+              },
+              "material": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "persistent_id": {
+                "default": 0,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "points": {
+                "default": [],
+                "description": "Inches, stored as meters: divided by 39.37007874015748.",
+                "items": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 3,
+                  "minItems": 3,
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "receives_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "stored": {
+                "additionalProperties": false,
+                "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+                "properties": {
+                  "points": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "meters": {
+                        "items": {
+                          "items": {
+                            "$ref": "#/$defs/number"
+                          },
+                          "maxItems": 3,
+                          "minItems": 3,
+                          "type": "array"
+                        },
+                        "type": "array"
+                      },
+                      "twin": {
+                        "items": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "items": {
+                                  "$ref": "#/$defs/number"
+                                },
+                                "maxItems": 3,
+                                "minItems": 3,
+                                "type": "array"
+                              },
+                              "maxItems": 2,
+                              "minItems": 2,
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "meters"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": [
+              "id",
+              "points"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "relationships": {
+          "items": {
+            "items": {
+              "$ref": "#/$defs/reference"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "section_planes": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "casts_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "hatch": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "hidden": {
+                "default": false,
+                "type": "boolean"
+              },
+              "id": {
+                "description": "The label of the element, unique in the document.",
+                "type": "string"
+              },
+              "layer": {
+                "$ref": "#/$defs/reference"
+              },
+              "material": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/reference"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "default": "",
+                "type": "string"
+              },
+              "persistent_id": {
+                "default": 0,
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "plane": {
+                "default": [
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                "items": {
+                  "$ref": "#/$defs/number"
+                },
+                "maxItems": 4,
+                "minItems": 4,
+                "type": "array"
+              },
+              "receives_shadows": {
+                "default": true,
+                "type": "boolean"
+              },
+              "symbol": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "plane"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "stored": {
+          "additionalProperties": false,
+          "properties": {
+            "vertex_pids": {
+              "items": {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "vertices": {
+              "additionalProperties": false,
+              "properties": {
+                "meters": {
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "type": "array"
+                },
+                "twin": {
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "meters"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "undecoded": {
+          "additionalProperties": false,
+          "properties": {
+            "container_flags": {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "vertices": {
+          "items": {
+            "$ref": "#/$defs/vertex"
+          },
+          "type": "array"
+        },
+        "within": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            }
+          ],
+          "description": "`root`, or the definition the element is in."
+        }
+      },
+      "required": [
+        "within"
+      ],
+      "type": "object"
+    },
+    "hatch_line": {
+      "additionalProperties": false,
+      "properties": {
+        "angle": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "dashes": {
+          "default": [
+            [
+              1,
+              0
+            ]
+          ],
+          "items": {
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "offset": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "origin": {
+          "default": [
+            0,
+            0
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "shift": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "hatch_texture": {
+      "additionalProperties": false,
+      "properties": {
+        "file_name": {
+          "default": "",
+          "type": "string"
+        },
+        "id": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "png": {
+          "$ref": "#/$defs/bytes",
+          "default": ""
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "image_own": {
+      "additionalProperties": false,
+      "properties": {
+        "guid": {
+          "default": "",
+          "type": "string"
+        },
+        "locked": {
+          "default": false,
+          "type": "boolean"
+        },
+        "material": {
+          "$ref": "#/$defs/reference"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "instance_row": {
+      "additionalProperties": false,
+      "properties": {
+        "casts_shadows": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "definition": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "definition_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "guid": {
+          "default": "",
+          "type": "string"
+        },
+        "hatch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hidden": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_group": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "locked": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "material": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "persistent_id": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "receives_shadows": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "slot": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transform": {
+          "default": [
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 13,
+          "minItems": 13,
+          "type": "array"
+        },
+        "translation_m": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "definition_ref",
+        "transform"
+      ],
+      "type": "object"
+    },
+    "layer_folder": {
+      "additionalProperties": false,
+      "properties": {
+        "folders": {
+          "items": {
+            "$ref": "#/$defs/layer_folder"
+          },
+          "type": "array"
+        },
+        "hidden": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hidden_on_new_pages": {
+          "default": false,
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The label of the element, unique in the document.",
+          "type": "string"
+        },
+        "layers": {
+          "items": {
+            "$ref": "#/$defs/reference"
+          },
+          "type": "array"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "persistent_id": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "links": {
+      "additionalProperties": false,
+      "properties": {
+        "definitions": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "$ref": "#/$defs/reference"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layers": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "$ref": "#/$defs/reference"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "materials": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "maximum": 65535,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "$ref": "#/$defs/reference"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "match_photo": {
+      "additionalProperties": false,
+      "properties": {
+        "height": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "image": {
+          "$ref": "#/$defs/bytes",
+          "default": ""
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "persistent_id": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "points": {
+          "default": [],
+          "items": {
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "scale": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "time": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "number": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "enum": [
+            "NaN",
+            "Infinity",
+            "-Infinity"
+          ]
+        },
+        {
+          "pattern": "^NaN:[0-9a-f]{8,16}$",
+          "type": "string"
+        }
+      ],
+      "description": "A number, or a string for one that is not finite: NaN:<hex> is a NaN of those bits."
+    },
+    "option": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "default": "",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/option_value"
+        }
+      },
+      "required": [
+        "key",
+        "value"
+      ],
+      "type": "object"
+    },
+    "option_value": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "int"
+            },
+            "value": {
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "f64"
+            },
+            "value": {
+              "$ref": "#/$defs/number"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "owner": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "model",
+            "definition",
+            "material",
+            "layer",
+            "face",
+            "vertex",
+            "edge",
+            "curve",
+            "instance",
+            "image",
+            "section_plane",
+            "guide_point",
+            "polyline",
+            "guide",
+            "text",
+            "dimension",
+            "radial_dimension",
+            "rendering_options",
+            "current_style",
+            "axes",
+            "shadow_info",
+            "line_style",
+            "scene",
+            "scene_rendering",
+            "layer_folder",
+            "hatch_pattern",
+            "style",
+            "scene_shadow_info",
+            "scene_axes",
+            "materials",
+            "layers",
+            "definitions",
+            "scenes",
+            "styles",
+            "line_styles",
+            "hatch_patterns",
+            "environments"
+          ]
+        },
+        "value": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "items": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            }
+          ]
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "page_environment": {
+      "additionalProperties": false,
+      "properties": {
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "saved": {
+          "default": true,
+          "type": "boolean"
+        },
+        "undecoded": {
+          "additionalProperties": false,
+          "description": "Stored fields of unknown meaning, kept for a write.",
+          "properties": {
+            "flag_a": {
+              "default": false,
+              "type": "boolean"
+            },
+            "flag_b": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "page_extras": {
+      "additionalProperties": false,
+      "properties": {
+        "delay_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "display_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hidden_layer_folders": {
+          "items": {
+            "$ref": "#/$defs/reference"
+          },
+          "type": "array"
+        },
+        "transition_s": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "pbr_material": {
+      "additionalProperties": false,
+      "properties": {
+        "base_color_factor": {
+          "default": 4294967295,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "enable_metalness": {
+          "default": false,
+          "type": "boolean"
+        },
+        "enable_normal": {
+          "default": false,
+          "type": "boolean"
+        },
+        "enable_occlusion": {
+          "default": false,
+          "type": "boolean"
+        },
+        "enable_roughness": {
+          "default": false,
+          "type": "boolean"
+        },
+        "metallic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/pbr_texture"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metallic_factor": {
+          "$ref": "#/$defs/number",
+          "default": 1
+        },
+        "normal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/pbr_texture"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "normal_map_style": {
+          "default": 1,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "normal_scale": {
+          "$ref": "#/$defs/number",
+          "default": 1
+        },
+        "occlusion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/pbr_texture"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "occlusion_strength": {
+          "$ref": "#/$defs/number",
+          "default": 1
+        },
+        "other_elements": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "other_material_attrs": {
+          "default": [],
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "other_pbr_attrs": {
+          "default": [],
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "promo_state": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "roughness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/pbr_texture"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "roughness_factor": {
+          "$ref": "#/$defs/number",
+          "default": 1
+        },
+        "roughness_texture_invert": {
+          "default": false,
+          "type": "boolean"
+        },
+        "scale": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trans_unused": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "workflow": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "pbr_texture": {
+      "additionalProperties": false,
+      "properties": {
+        "file_name": {
+          "default": "",
+          "type": "string"
+        },
+        "id": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "other_attrs": {
+          "default": [],
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "png": {
+          "$ref": "#/$defs/bytes",
+          "default": ""
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "procedure_kind": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "procedure_result": {
+      "additionalProperties": false,
+      "properties": {
+        "casts_shadows": {
+          "default": true,
+          "type": "boolean"
+        },
+        "definition": {
+          "$ref": "#/$defs/reference"
+        },
+        "guid": {
+          "default": "",
+          "type": "string"
+        },
+        "hidden": {
+          "default": false,
+          "type": "boolean"
+        },
+        "is_group": {
+          "default": false,
+          "type": "boolean"
+        },
+        "layer": {
+          "$ref": "#/$defs/reference"
+        },
+        "locked": {
+          "default": false,
+          "type": "boolean"
+        },
+        "material": {
+          "$ref": "#/$defs/reference"
+        },
+        "persistent_id": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "receives_shadows": {
+          "default": true,
+          "type": "boolean"
+        },
+        "transform": {
+          "default": [
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            1
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 13,
+          "minItems": 13,
+          "type": "array"
+        }
+      },
+      "required": [
+        "definition"
+      ],
+      "type": "object"
+    },
+    "reference": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "raw": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "raw"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The label of the element named, or the stored number of a reference that names none."
+    },
+    "render_hatch": {
+      "additionalProperties": false,
+      "properties": {
+        "color": {
+          "default": [
+            0,
+            0,
+            0,
+            255
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "lines": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/hatch_line"
+          },
+          "type": "array"
+        },
+        "pat_name": {
+          "default": "",
+          "type": "string"
+        },
+        "rotation": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "texture_slots": {
+          "default": [
+            "",
+            ""
+          ],
+          "items": {
+            "$ref": "#/$defs/bytes"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "x_scale": {
+          "$ref": "#/$defs/number",
+          "default": 1
+        },
+        "y_scale": {
+          "$ref": "#/$defs/number",
+          "default": 1
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "rendering_options": {
+      "additionalProperties": false,
+      "properties": {
+        "active_section_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "ambient_occlusion": {
+          "type": "boolean"
+        },
+        "ambient_occlusion_color": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "ambient_occlusion_color_enabled": {
+          "type": "boolean"
+        },
+        "ambient_occlusion_distance": {
+          "$ref": "#/$defs/number"
+        },
+        "ambient_occlusion_intensity": {
+          "$ref": "#/$defs/number"
+        },
+        "ambient_occlusion_multiplier": {
+          "$ref": "#/$defs/number"
+        },
+        "back_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "back_edges": {
+          "default": false,
+          "type": "boolean"
+        },
+        "background": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "background_photo": {
+          "default": false,
+          "type": "boolean"
+        },
+        "background_photo_opacity": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "color_by_layer": {
+          "default": false,
+          "type": "boolean"
+        },
+        "component_axes": {
+          "default": false,
+          "type": "boolean"
+        },
+        "dashes": {
+          "type": "boolean"
+        },
+        "default_section_fill_style": {
+          "type": "boolean"
+        },
+        "depth_cue": {
+          "default": false,
+          "type": "boolean"
+        },
+        "depth_cue_width": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "display_dimensions": {
+          "type": "boolean"
+        },
+        "display_text": {
+          "type": "boolean"
+        },
+        "edge_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "edge_color_mode": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "edge_type": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "edges": {
+          "default": false,
+          "type": "boolean"
+        },
+        "edges_mode": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "endpoints": {
+          "default": false,
+          "type": "boolean"
+        },
+        "endpoints_length": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "extension": {
+          "default": false,
+          "type": "boolean"
+        },
+        "extension_length": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "face_style": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fade_rest_of_model": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "fade_similar_components": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "fog": {
+          "default": false,
+          "type": "boolean"
+        },
+        "fog_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "fog_end_m": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "fog_start_m": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "fog_uses_background": {
+          "default": false,
+          "type": "boolean"
+        },
+        "foreground_photo": {
+          "default": false,
+          "type": "boolean"
+        },
+        "foreground_photo_opacity": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "front_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "ground": {
+          "default": false,
+          "type": "boolean"
+        },
+        "ground_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "ground_from_below": {
+          "default": false,
+          "type": "boolean"
+        },
+        "ground_transparency": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "guides_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "guides_hidden": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hidden_geometry": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hidden_objects": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hide_rest_of_model": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hide_similar_components": {
+          "default": false,
+          "type": "boolean"
+        },
+        "horizon_color": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "inactive_section_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "jitter": {
+          "default": false,
+          "type": "boolean"
+        },
+        "locked_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "material_transparency": {
+          "default": false,
+          "type": "boolean"
+        },
+        "model_axes": {
+          "default": false,
+          "type": "boolean"
+        },
+        "profiles": {
+          "default": false,
+          "type": "boolean"
+        },
+        "profiles_only": {
+          "type": "boolean"
+        },
+        "profiles_width": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "section_cut_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "section_cut_width": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "section_display": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "section_fill": {
+          "type": "boolean"
+        },
+        "section_fill_color": {
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "selected_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "sky": {
+          "default": false,
+          "type": "boolean"
+        },
+        "sky_color": {
+          "default": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "items": {
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "stored": {
+          "additionalProperties": false,
+          "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+          "properties": {
+            "fog_end_m": {
+              "additionalProperties": false,
+              "properties": {
+                "twin": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "twin"
+              ],
+              "type": "object"
+            },
+            "fog_start_m": {
+              "additionalProperties": false,
+              "properties": {
+                "twin": {
+                  "items": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "twin"
+              ],
+              "type": "object"
+            }
+          },
+          "type": "object"
+        },
+        "textures": {
+          "default": false,
+          "type": "boolean"
+        },
+        "transparency_quality": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "watermarks": {
+          "default": false,
+          "type": "boolean"
+        },
+        "xray": {
+          "default": false,
+          "type": "boolean"
+        },
+        "xray_opacity": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "run_filter_reason": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "degenerate"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "constraints": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "satisfied": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "low_confidence"
+            }
+          },
+          "required": [
+            "constraints",
+            "satisfied",
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "save_entry": {
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "default": "",
+          "type": "string"
+        },
+        "build": {
+          "default": "0",
+          "pattern": "^[0-9]{1,20}$",
+          "type": "string"
+        },
+        "time": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "shadow_info": {
+      "additionalProperties": false,
+      "properties": {
+        "city": {
+          "default": "",
+          "type": "string"
+        },
+        "country": {
+          "default": "",
+          "type": "string"
+        },
+        "dark": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "daylight_saving": {
+          "default": false,
+          "type": "boolean"
+        },
+        "displayed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "from_edges": {
+          "default": false,
+          "type": "boolean"
+        },
+        "latitude": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "light": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "longitude": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "north": {
+          "default": [
+            0,
+            1,
+            0
+          ],
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "north_displayed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "on_faces": {
+          "default": false,
+          "type": "boolean"
+        },
+        "on_ground": {
+          "default": false,
+          "type": "boolean"
+        },
+        "time": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tz_offset_h": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "use_sun_for_shading": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "side_lists": {
+      "additionalProperties": false,
+      "properties": {
+        "definitions": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "edge_textures": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "$ref": "#/$defs/owner"
+                  },
+                  {
+                    "items": {
+                      "$ref": "#/$defs/face_texture"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "environments": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "fonts": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hatch_patterns": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "image_own": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "items": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  },
+                  {
+                    "$ref": "#/$defs/image_own"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "instance_hatch": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer_folders": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer_line_styles": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer_page_behavior": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layers": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "items": {
+                      "maximum": 4294967295,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line_styles": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "material_hatch": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "material_pbr": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "$ref": "#/$defs/pbr_material"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "materials": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "photos": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scene_environment": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "$ref": "#/$defs/page_environment"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scene_pages": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "$ref": "#/$defs/page_extras"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "scenes": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "styles": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "watermarks": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "pattern": "^[0-9]{1,20}$",
+                    "type": "string"
+                  },
+                  {
+                    "maximum": 4294967295,
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "source": {
+      "additionalProperties": false,
+      "properties": {
+        "app_session_count": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "container": {
+          "default": "unknown",
+          "enum": [
+            "stream",
+            "archive",
+            "unknown"
+          ]
+        },
+        "diagnostics": {
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          },
+          "type": "array"
+        },
+        "images": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/file_image"
+          },
+          "type": "array"
+        },
+        "is_cut_short": {
+          "default": false,
+          "type": "boolean"
+        },
+        "revision": {
+          "anyOf": [
+            {
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "save_history": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/save_entry"
+          },
+          "type": "array"
+        },
+        "version": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "strokes": {
+      "additionalProperties": false,
+      "properties": {
+        "dropout_length": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "fade_factor": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "halo": {
+          "default": false,
+          "type": "boolean"
+        },
+        "halo_length": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "images": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/bytes"
+          },
+          "type": "array"
+        },
+        "lengths": {
+          "default": [],
+          "items": {
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "variants": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "style_item": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "value": {
+          "$ref": "#/$defs/style_value"
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "type": "object"
+    },
+    "style_value": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "int"
+            },
+            "value": {
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "double"
+            },
+            "value": {
+              "$ref": "#/$defs/number"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "color"
+            },
+            "value": {
+              "items": {
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maxItems": 4,
+              "minItems": 4,
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "other"
+            }
+          },
+          "required": [
+            "kind",
+            "text",
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "text_defaults": {
+      "additionalProperties": false,
+      "properties": {
+        "arrow": {
+          "default": 3,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "font": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "leader": {
+          "default": 2,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "leader_text_color": {
+          "$ref": "#/$defs/color",
+          "default": {
+            "a": 255,
+            "b": 63,
+            "g": 63,
+            "r": 63
+          }
+        },
+        "screen_font": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "screen_text_color": {
+          "$ref": "#/$defs/color",
+          "default": {
+            "a": 255,
+            "b": 63,
+            "g": 63,
+            "r": 63
+          }
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "texture": {
+      "additionalProperties": false,
+      "properties": {
+        "file_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The texture's file name. Where the key is absent it is the material's name with the extension of the image, and null where the document gives no image."
+        },
+        "image": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/bytes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "size": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "units": {
+      "additionalProperties": false,
+      "properties": {
+        "angle_precision": {
+          "default": 1,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "angle_snap": {
+          "default": true,
+          "type": "boolean"
+        },
+        "area_precision": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "area_unit": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "force_inch_display": {
+          "default": false,
+          "type": "boolean"
+        },
+        "length_format": {
+          "default": 1,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "length_precision": {
+          "default": 4,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "length_snap": {
+          "default": true,
+          "type": "boolean"
+        },
+        "length_snap_length": {
+          "$ref": "#/$defs/number",
+          "default": 0.0625
+        },
+        "length_unit": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snap_angle": {
+          "$ref": "#/$defs/number",
+          "default": 15
+        },
+        "suppress_units_display": {
+          "default": false,
+          "type": "boolean"
+        },
+        "volume_precision": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "volume_unit": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "value": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "nil"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "int"
+            },
+            "value": {
+              "maximum": 2147483647,
+              "minimum": -2147483648,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "float"
+            },
+            "value": {
+              "$ref": "#/$defs/number"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "double"
+            },
+            "value": {
+              "$ref": "#/$defs/number"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "bool"
+            },
+            "value": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "time"
+            },
+            "value": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "text"
+            },
+            "value": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "array"
+            },
+            "value": {
+              "items": {
+                "$ref": "#/$defs/value_or_list"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "bytes8"
+            },
+            "value": {
+              "$ref": "#/$defs/bytes"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "vector"
+            },
+            "value": {
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "direction"
+            },
+            "value": {
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 3,
+              "minItems": 3,
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "transform"
+            },
+            "value": {
+              "items": {
+                "$ref": "#/$defs/number"
+              },
+              "maxItems": 13,
+              "minItems": 13,
+              "type": "array"
+            }
+          },
+          "required": [
+            "type",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "value_or_list": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/value"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/value_or_list"
+          },
+          "type": "array"
+        }
+      ]
+    },
+    "vertex": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The name other parts use for it.",
+          "type": "string"
+        },
+        "persistent_id": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "point": {
+          "items": {
+            "$ref": "#/$defs/number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "point"
+      ],
+      "type": "object"
+    },
+    "watermark": {
+      "additionalProperties": false,
+      "properties": {
+        "background": {
+          "default": false,
+          "type": "boolean"
+        },
+        "blend": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "image_bytes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/bytes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keep_aspect_ratio": {
+          "default": false,
+          "type": "boolean"
+        },
+        "mask": {
+          "default": false,
+          "type": "boolean"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "persistent_id": {
+          "anyOf": [
+            {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "position": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "scale": {
+          "$ref": "#/$defs/number",
+          "default": 0
+        },
+        "source_file": {
+          "default": "",
+          "type": "string"
+        },
+        "stretched": {
+          "default": false,
+          "type": "boolean"
+        },
+        "tiled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "time": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "attributes": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "dictionaries": {
+            "items": {
+              "$ref": "#/$defs/dictionary"
+            },
+            "type": "array"
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "raw": {
+                    "$ref": "#/$defs/owner"
+                  }
+                },
+                "required": [
+                  "raw"
+                ],
+                "type": "object"
+              }
+            ],
+            "description": "A label, the text of an owner that is no element, or the owner as stored where it names nothing."
+          }
+        },
+        "required": [
+          "dictionaries",
+          "owner"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "carried": {
+      "$ref": "#/$defs/bytes"
+    },
+    "classifications": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/bytes",
+            "default": ""
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "source_path": {
+            "default": "",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "definitions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "behavior": {
+            "$ref": "#/$defs/behavior",
+            "default": {}
+          },
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "guid": {
+            "default": "",
+            "type": "string"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "kind": {
+            "default": "component",
+            "enum": [
+              "component",
+              "group",
+              "image"
+            ]
+          },
+          "map_index": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "point": {
+            "default": [
+              0,
+              0,
+              0
+            ],
+            "description": "Inches, stored as meters: divided by 39.37007874015748.",
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "source_path": {
+            "default": "",
+            "type": "string"
+          },
+          "stored": {
+            "additionalProperties": false,
+            "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+            "properties": {
+              "point": {
+                "additionalProperties": false,
+                "properties": {
+                  "meters": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "twin": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/$defs/number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "meters"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "thumbnail": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/bytes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thumbnail_camera": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/camera"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timestamp": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "undecoded": {
+            "additionalProperties": false,
+            "description": "Stored fields of unknown meaning, kept for a write.",
+            "properties": {
+              "flag": {
+                "default": true,
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "dimensions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "aligned": {
+            "default": false,
+            "type": "boolean"
+          },
+          "arrow": {
+            "default": 1,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "casts_shadows": {
+            "default": true,
+            "type": "boolean"
+          },
+          "end": {
+            "$ref": "#/$defs/anchor"
+          },
+          "font": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hidden": {
+            "default": false,
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "layer": {
+            "$ref": "#/$defs/reference"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "normal": {
+            "default": [
+              0,
+              0,
+              1
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "offset": {
+            "$ref": "#/$defs/number",
+            "default": 0,
+            "description": "Inches, stored as meters: divided by 39.37007874015748."
+          },
+          "persistent_id": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "receives_shadows": {
+            "default": true,
+            "type": "boolean"
+          },
+          "start": {
+            "$ref": "#/$defs/anchor"
+          },
+          "stored": {
+            "additionalProperties": false,
+            "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+            "properties": {
+              "offset": {
+                "additionalProperties": false,
+                "properties": {
+                  "meters": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "twin": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "meters"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "text_override": {
+            "default": "",
+            "type": "string"
+          },
+          "text_position": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "undecoded": {
+            "additionalProperties": false,
+            "description": "Stored fields of unknown meaning, kept for a write.",
+            "properties": {
+              "undecoded": {
+                "$ref": "#/$defs/number",
+                "default": 0
+              }
+            },
+            "type": "object"
+          },
+          "variant": {
+            "default": 1,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "within": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              }
+            ],
+            "description": "`root`, or the definition the element is in."
+          },
+          "x_axis": {
+            "default": [
+              1,
+              0,
+              0
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "start",
+          "end"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "environments": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "hdr": {
+            "$ref": "#/$defs/bytes",
+            "default": ""
+          },
+          "ibl_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "ibl_filename": {
+            "default": "",
+            "type": "string"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "image": {
+            "$ref": "#/$defs/environment_image",
+            "default": {}
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "other_attrs": {
+            "default": [],
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reflection_gain": {
+            "$ref": "#/$defs/number",
+            "default": 1
+          },
+          "rotation_angle": {
+            "$ref": "#/$defs/number",
+            "default": 0
+          },
+          "shadow_light_enabled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "shadow_light_position": {
+            "default": [
+              0,
+              0
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "skybox_enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "skybox_gain": {
+            "$ref": "#/$defs/number",
+            "default": 1
+          },
+          "thumbnail": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/bytes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "fonts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "bold": {
+            "default": false,
+            "type": "boolean"
+          },
+          "family": {
+            "default": "Tahoma",
+            "type": "string"
+          },
+          "height": {
+            "$ref": "#/$defs/number",
+            "default": 10,
+            "description": "Inches, stored as meters: divided by 39.37007874015748."
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "italic": {
+            "default": false,
+            "type": "boolean"
+          },
+          "model_height": {
+            "default": false,
+            "type": "boolean"
+          },
+          "persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "size_pt": {
+            "default": 12,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stored": {
+            "additionalProperties": false,
+            "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+            "properties": {
+              "height": {
+                "additionalProperties": false,
+                "properties": {
+                  "meters": {
+                    "$ref": "#/$defs/number"
+                  },
+                  "twin": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "meters"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "geometry": {
+      "description": "The runs of entities. Left out, they are those the `add_*` calls would make: one for the model's own entities where something lives in them, then one for each definition. Given, they are taken as they are.",
+      "items": {
+        "$ref": "#/$defs/geometry"
+      },
+      "type": "array"
+    },
+    "guides": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "bounds": {
+            "default": [
+              -1e+30,
+              1e+30
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "casts_shadows": {
+            "default": true,
+            "type": "boolean"
+          },
+          "direction": {
+            "default": [
+              1,
+              0,
+              0
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "hidden": {
+            "default": false,
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "layer": {
+            "$ref": "#/$defs/reference"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "persistent_id": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "point": {
+            "default": [
+              0,
+              0,
+              0
+            ],
+            "description": "Inches, stored as meters: divided by 39.37007874015748.",
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "receives_shadows": {
+            "default": true,
+            "type": "boolean"
+          },
+          "stipple": {
+            "default": 65535,
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stored": {
+            "additionalProperties": false,
+            "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+            "properties": {
+              "point": {
+                "additionalProperties": false,
+                "properties": {
+                  "meters": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "twin": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/$defs/number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "meters"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "within": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              }
+            ],
+            "description": "`root`, or the definition the element is in."
+          }
+        },
+        "required": [
+          "id",
+          "direction",
+          "point"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "hatch_patterns": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "default": [
+              255,
+              255,
+              255
+            ],
+            "items": {
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "lines": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/hatch_line"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "pat_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rotation": {
+            "$ref": "#/$defs/number",
+            "default": 0
+          },
+          "texture": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/hatch_texture"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thumbnail": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/bytes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x_scale": {
+            "$ref": "#/$defs/number",
+            "default": 1
+          },
+          "y_scale": {
+            "$ref": "#/$defs/number",
+            "default": 1
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "instance_rows": {
+      "items": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/$defs/instance_row"
+          }
+        ]
+      },
+      "type": "array"
+    },
+    "layer_folders": {
+      "items": {
+        "$ref": "#/$defs/layer_folder"
+      },
+      "type": "array"
+    },
+    "layers": {
+      "description": "The layers. Without `links.layers` they come after the default layer, `Layer0`, which the model then has beside them: the first one given is `layer:1`. A document whose `links` were taken out so gains a second default layer.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "$ref": "#/$defs/color",
+            "default": {
+              "a": 255,
+              "b": 84,
+              "g": 84,
+              "r": 255
+            }
+          },
+          "color_material_persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "line_style": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "default": "Layer0",
+            "type": "string"
+          },
+          "page_behavior": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "visible": {
+            "default": true,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "links": {
+      "$ref": "#/$defs/links",
+      "description": "The slots and keys by which a file names materials, layers and definitions, each with the element it stands for. A list left out is worked out as for elements added one by one; without `layers`, the document's layers come after a default layer."
+    },
+    "materials": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/color"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "colorize_type": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "colorized": {
+            "default": false,
+            "type": "boolean"
+          },
+          "hatch": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "jpeg_quality": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "opacity": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pbr": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/pbr_material"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "texture": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/texture"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "texture_average": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/color"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "texture_second_color": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/color"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "model": {
+      "additionalProperties": false,
+      "properties": {
+        "active_layer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active_style": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "animation": {
+          "$ref": "#/$defs/animation",
+          "default": {}
+        },
+        "anti_aliased_textures": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "axes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/axes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "camera": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/camera"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "coordinate_reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coordinate_reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "current_environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "current_material": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "current_style": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/current_style"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dimension_defaults": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/dimension_defaults"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "geo_located": {
+          "default": false,
+          "type": "boolean"
+        },
+        "guid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "options": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/option"
+          },
+          "type": "array"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/bytes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "procedure_kinds": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/procedure_kind"
+          },
+          "type": "array"
+        },
+        "render_hatch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/render_hatch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rendering": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/rendering_options"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selected_scene": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shadows": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/shadow_info"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side_lists": {
+          "$ref": "#/$defs/side_lists"
+        },
+        "style_modified": {
+          "default": false,
+          "type": "boolean"
+        },
+        "text_defaults": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text_defaults"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thumbnail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/bytes"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "units": {
+          "$ref": "#/$defs/units",
+          "default": {}
+        }
+      },
+      "required": [],
+      "type": "object"
+    },
+    "procedures": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "$ref": "#/$defs/reference"
+          },
+          "flags": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "parameters": {
+            "default": "",
+            "type": "string"
+          },
+          "results": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/procedure_result"
+            },
+            "type": "array"
+          },
+          "version": {
+            "default": 1,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "definition"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "radial_dimensions": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "aligned": {
+            "default": false,
+            "type": "boolean"
+          },
+          "arc": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/arc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "arrow": {
+            "default": 3,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "casts_shadows": {
+            "default": true,
+            "type": "boolean"
+          },
+          "diameter": {
+            "default": false,
+            "type": "boolean"
+          },
+          "edge": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "font": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hidden": {
+            "default": false,
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "layer": {
+            "$ref": "#/$defs/reference"
+          },
+          "leader": {
+            "default": [
+              0,
+              0
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "persistent_id": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "receives_shadows": {
+            "default": true,
+            "type": "boolean"
+          },
+          "text_override": {
+            "default": "",
+            "type": "string"
+          },
+          "within": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              }
+            ],
+            "description": "`root`, or the definition the element is in."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "scenes": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "active_section_planes": {
+            "items": {
+              "$ref": "#/$defs/reference"
+            },
+            "type": "array"
+          },
+          "axes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/axes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "camera": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/camera"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "hidden_entities": {
+            "items": {
+              "$ref": "#/$defs/reference"
+            },
+            "type": "array"
+          },
+          "hidden_layers": {
+            "items": {
+              "$ref": "#/$defs/reference"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "in_animation": {
+            "default": true,
+            "type": "boolean"
+          },
+          "match_photo": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/match_photo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "page_environment": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/page_environment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": {
+              "saved": false
+            }
+          },
+          "page_extras": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/page_extras"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rendering": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/rendering_options"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "saved": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "shadows": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/shadow_info"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stream_flags": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "style_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thumbnail": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/bytes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "skpwright": {
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": 1
+        }
+      },
+      "required": [
+        "schema"
+      ],
+      "type": "object"
+    },
+    "snaps": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "definition": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "kind": {
+            "default": 2,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "normal": {
+            "default": [
+              0,
+              0,
+              1
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "persistent_id": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "position": {
+            "default": [
+              0,
+              0,
+              0
+            ],
+            "description": "Inches, stored as meters: times 0.0254.",
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "stored": {
+            "additionalProperties": false,
+            "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+            "properties": {
+              "position": {
+                "additionalProperties": false,
+                "properties": {
+                  "meters": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "twin": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/$defs/number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "meters"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "third_axis": {
+            "default": [
+              0,
+              -1,
+              0
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "x_axis": {
+            "default": [
+              1,
+              0,
+              0
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "source": {
+      "$ref": "#/$defs/source"
+    },
+    "styles": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "default": "",
+            "type": "string"
+          },
+          "guid": {
+            "default": "",
+            "type": "string"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/style_item"
+            },
+            "type": "array"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settings": {
+            "$ref": "#/$defs/rendering_options",
+            "default": {}
+          },
+          "strokes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/strokes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "watermarks": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/watermark"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "texts": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "$ref": "#/$defs/anchor"
+          },
+          "arrow": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "casts_shadows": {
+            "default": true,
+            "type": "boolean"
+          },
+          "content": {
+            "default": "",
+            "type": "string"
+          },
+          "font": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "hidden": {
+            "default": false,
+            "type": "boolean"
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "layer": {
+            "$ref": "#/$defs/reference"
+          },
+          "leader": {
+            "default": "none",
+            "enum": [
+              "none",
+              "view_based",
+              "pushpin"
+            ]
+          },
+          "leader_hidden": {
+            "default": false,
+            "type": "boolean"
+          },
+          "leader_offset": {
+            "default": [
+              0,
+              0,
+              0
+            ],
+            "description": "Inches with a pushpin leader, stored divided by 39.37007874015748; with another leader the stored value.",
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "material": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "persistent_id": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "receives_shadows": {
+            "default": true,
+            "type": "boolean"
+          },
+          "screen_position": {
+            "default": [
+              0,
+              0
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "stored": {
+            "additionalProperties": false,
+            "description": "The exact values behind keys that do not give them. One whose key was changed does not count.",
+            "properties": {
+              "leader_offset": {
+                "additionalProperties": false,
+                "properties": {
+                  "meters": {
+                    "items": {
+                      "$ref": "#/$defs/number"
+                    },
+                    "maxItems": 3,
+                    "minItems": 3,
+                    "type": "array"
+                  },
+                  "twin": {
+                    "items": {
+                      "items": {
+                        "$ref": "#/$defs/number"
+                      },
+                      "maxItems": 3,
+                      "minItems": 3,
+                      "type": "array"
+                    },
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "meters"
+                ],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "view_direction": {
+            "default": [
+              0,
+              0,
+              -1
+            ],
+            "items": {
+              "$ref": "#/$defs/number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          },
+          "within": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/reference"
+              }
+            ],
+            "description": "`root`, or the definition the element is in."
+          }
+        },
+        "required": [
+          "id",
+          "content",
+          "anchor"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "watermarks": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "background": {
+            "default": false,
+            "type": "boolean"
+          },
+          "blend": {
+            "$ref": "#/$defs/number",
+            "default": 0
+          },
+          "id": {
+            "description": "The label of the element, unique in the document.",
+            "type": "string"
+          },
+          "image_bytes": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/bytes"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "keep_aspect_ratio": {
+            "default": false,
+            "type": "boolean"
+          },
+          "mask": {
+            "default": false,
+            "type": "boolean"
+          },
+          "name": {
+            "default": "",
+            "type": "string"
+          },
+          "persistent_id": {
+            "anyOf": [
+              {
+                "maximum": 4294967295,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scale": {
+            "$ref": "#/$defs/number",
+            "default": 0
+          },
+          "source_file": {
+            "default": "",
+            "type": "string"
+          },
+          "stretched": {
+            "default": false,
+            "type": "boolean"
+          },
+          "tiled": {
+            "default": false,
+            "type": "boolean"
+          },
+          "time": {
+            "default": 0,
+            "maximum": 4294967295,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "skpwright"
+  ],
+  "title": "A model as Skpwright writes and reads it",
+  "type": "object"
+}

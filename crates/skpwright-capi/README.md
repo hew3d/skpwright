@@ -7,12 +7,59 @@ and writer for SketchUp `.skp` files of every release: 3 to 8 and 2013
 to 2027. Builds `libskpwright` as a static and a shared library with a
 plain-C header
 ([`include/skpwright.h`](https://github.com/hew3d/skpwright/blob/main/crates/skpwright-capi/include/skpwright.h)).
-Any language with a C FFI and a JSON parser can read and write `.skp`
-files through it.
+Any language with a C FFI and a JSON parser can read, build, change and
+write `.skp` files through it.
+
+The library has every call of the Rust API, declared in
+`include/skpwright_api.h`, which `skpwright.h` includes:
+
+```c
+skpwright_model *m = NULL;
+if (skpwright_model_read("house.skp", &m) != 0) {
+    fprintf(stderr, "%d: %s\n", skpwright_last_error_kind(), skpwright_last_error());
+    return 1;
+}
+
+skpwright_material_id_t red;
+skpwright_model_add_material(m, "Red", "{\"r\":200,\"g\":30,\"b\":30,\"a\":255}", &red);
+
+const double square[] = {0, 0, 0,  40, 0, 0,  40, 40, 0,  0, 40, 0};
+skpwright_face_id_t face;
+skpwright_model_add_face(m, "root", square, 4, NULL, NULL, 0, &face);
+skpwright_face_set_front_material(m, face, &red);
+
+char *notes = NULL;
+skpwright_model_write(m, "house-2017.skp", "{\"release\":\"2017\"}", &notes);
+skpwright_string_free(notes);
+skpwright_free(m);
+```
+
+- **Results.** A function returns 0, or 100 plus the number of a
+  `skpwright_error_kind_t`, and gives its value through its last
+  parameters. `skpwright_last_error` has the message.
+- **Handles** are small structs passed by value, one type per kind:
+  `skpwright_face_id_t`, `skpwright_material_id_t`. An entity list is
+  the text `"root"` or `"definition:4"`.
+- **Structured values and options** are JSON text in the shape of the
+  JSON document: a color, a camera, `{"release":"2017"}`.
+- **Memory.** Free a string with `skpwright_string_free`, a list with
+  `skpwright_list_free` and bytes with `skpwright_buffer_free`.
+- **JSON.** `skpwright_model_to_json` prints a model as a JSON document
+  and `skpwright_model_from_json` loads one back as the same model. The
+  schema is `skpwright.schema.json`, at the top level of a release
+  archive.
+
+The head of `skpwright_api.h` states the rules in full, and the
+[guide](https://github.com/hew3d/skpwright/blob/main/docs/SDK.md)
+describes the calls by task.
+
+The functions of the first versions are unchanged:
 
 - **Read:** `skpwright_open` and `skpwright_parse` give a model handle;
-  `skpwright_model_json` and `skpwright_mesh_json` give the model and
-  its meshes as JSON; `skpwright_source` names the release the file
+  `skpwright_model_json` gives the model as a JSON document and
+  `skpwright_mesh_json` its meshes as JSON, each owned by the handle
+  and valid until the next call that changes or frees the model;
+  `skpwright_source` names the release the file
   came from.
 - **Write:** `skpwright_write_target` writes a file for a release named
   as text (`"8"`, `"2017"`, `"2024"`), `skpwright_write_release` takes

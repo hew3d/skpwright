@@ -8,6 +8,17 @@
 //! the file is read, so the same bytes give the same handles; no file holds
 //! them.
 //!
+//! A handle prints as `<kind>:<n>`, or for a kind that lives in a container
+//! as `<kind>:<container>/<n>`, the container being `root` or the
+//! definition's number: `material:7`, `edge:root/12`, `face:4/3`. Its
+//! `FromStr` reads that text back and refuses any other with
+//! [`ErrorKind::InvalidInput`](crate::ErrorKind). A parsed handle is looked
+//! up like any other: it names the entity of that model with that number,
+//! or nothing. [`Entities`] prints as `root` or `definition:<n>`,
+//! [`EntityId`] as the handle it holds, and [`OwnerId`] as the handle it
+//! holds, or else as its name in snake case, followed by `:` and its number
+//! if it has one: `scene_rendering:3`, `line_style:4`, `model`.
+//!
 //! Iteration gives entities in the same order on every read of the same
 //! bytes, and that order is part of the API. For a model as read, the
 //! definitions, materials, layers, scenes and styles, and the instances and

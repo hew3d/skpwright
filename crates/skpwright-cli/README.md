@@ -17,7 +17,8 @@ skpwright convert models           # every .skp under models/, into models-2027/
 skpwright convert -n --to 8 chair.skp # what release 8 cannot hold; writes nothing
 skpwright model   house.skp        # what the file holds
 skpwright id      house.skp        # version and model identifier, from the header
-skpwright json    house.skp        # the whole model as JSON
+skpwright json    house.skp        # the model as a JSON document
+skpwright build house.json out.skp # the file of a JSON document
 skpwright mesh    house.skp        # meshes and the composed scene as JSON
 skpwright verify  house.skp        # check a file record by record
 skpwright validate house.skp       # what SketchUp refuses or changes
@@ -44,6 +45,21 @@ the SketchUp of the release does not open is not written, and
 file under it into an output directory with the same layout, and
 `--dry-run` (`-n`) converts in memory and writes nothing. What a release
 cannot hold is listed as notes on stderr.
+
+`json` prints a model as one JSON document, which `build` writes back
+as a file. The document can be edited, or written by hand:
+
+```
+skpwright json house.skp > house.json
+skpwright build --to 2017 house.json house-edited.skp
+```
+
+`build` writes release 2027 unless `--to` names another, and `--force`
+(`-f`) replaces the output. Its options come before the two files. A
+document that does not load fails with the place in it, such as
+`/materials/0/color`, and nothing is written. `json --no-binary` prints
+each byte value as its length, for reading and comparing; that
+document does not load.
 
 The crate also has a library target, which exists for the binary and its
 tests. It is not a supported API.

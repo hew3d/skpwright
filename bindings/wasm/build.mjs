@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Build the npm package `skpwright` into bindings/wasm/pkg: wasm-pack once
 // per target into pkg/{node,bundler,web}, then the files wasm-pack does not
-// write (the ESM entry for Node, the manifests, the types, the license).
+// write (the ESM entry for Node, the manifests, the types, the JSON schema,
+// the license).
 //
 //   node bindings/wasm/build.mjs                every target
 //   node bindings/wasm/build.mjs --target web   that one alone
@@ -18,6 +19,8 @@ import { fileURLToPath } from 'node:url';
 const crate = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(crate, '../..');
 const pkg = join(crate, 'pkg');
+// The JSON Schema of the documents, from api/.
+const SCHEMA = 'skpwright.schema.json';
 
 // The package's directory names and wasm-pack's names for the targets.
 const TARGETS = { node: 'nodejs', bundler: 'bundler', web: 'web' };
@@ -69,8 +72,45 @@ function build(name) {
   if (result.status !== 0) process.exit(result.status ?? 1);
   // wasm-pack ignores everything it writes; `npm pack` would obey that.
   rmSync(join(out, '.gitignore'), { force: true });
+  addToGlue(out, name);
   if (name === 'node') writeNodeEntry(out);
   else writeJson(join(out, 'package.json'), { type: 'module' });
+  if (name === 'web') writeWebTypes(out);
+}
+
+// What `skpwright-apigen generate` writes that wasm-bindgen cannot: the
+// error class, the constants and `Model.free`. It goes into the file that
+// defines the classes.
+function addToGlue(out, name) {
+  let added = readFileSync(join(crate, 'src', 'generated', 'entry.js'), 'utf8');
+  if (name === 'node') {
+    // The Node build is CommonJS.
+    const names = [];
+    added = added.replace(/^export (class|const) (\w+)/gm, (_, kind, exported) => {
+      names.push(exported);
+      return `${kind} ${exported}`;
+    });
+    added += names.map((n) => `exports.${n} = ${n};\n`).join('');
+    added = added.replaceAll('Model.prototype', 'exports.Model.prototype');
+  }
+  const file = join(out, name === 'bundler' ? 'skpwright_bg.js' : 'skpwright.js');
+  writeFileSync(file, `${readFileSync(file, 'utf8')}\n${added}`);
+  if (name !== 'bundler') return;
+  // The bundler's entry names what it takes from that file.
+  const entry = join(out, 'skpwright.js');
+  const names = [...added.matchAll(/^export (?:class|const) (\w+)/gm)].map((m) => m[1]);
+  writeFileSync(entry, `${readFileSync(entry, 'utf8')}export { ${names.join(', ')} } from "./skpwright_bg.js";\n`);
+}
+
+// The web build's declarations: the package's, and wasm-bindgen's for the
+// loading of the module. One file, so that the directory can be used alone.
+function writeWebTypes(out) {
+  const file = join(out, 'skpwright.d.ts');
+  const own = readFileSync(file, 'utf8');
+  const at = own.indexOf('export type InitInput');
+  if (at < 0) fail('the web declarations have no InitInput');
+  const types = readFileSync(join(crate, 'types', 'skpwright.d.ts'), 'utf8');
+  writeFileSync(file, `${types}\n${own.slice(at)}`);
 }
 
 // The Node build is CommonJS. This ESM entry re-exports each of its names,
@@ -101,6 +141,7 @@ function writePackage() {
   mkdirSync(join(pkg, 'types'), { recursive: true });
   copyFileSync(join(crate, 'types', 'skpwright.d.ts'), join(pkg, 'types', 'skpwright.d.ts'));
   copyFileSync(join(repo, 'LICENSE'), join(pkg, 'LICENSE'));
+  copyFileSync(join(repo, 'api', SCHEMA), join(pkg, SCHEMA));
   copyFileSync(join(crate, 'README.md'), join(pkg, 'README.md'));
   writeJson(join(pkg, 'package.json'), {
     name: 'skpwright',
@@ -114,7 +155,7 @@ function writePackage() {
     },
     keywords: ['sketchup', 'skp', 'cad', '3d', 'wasm'],
     engines: { node: '>=22' },
-    files: ['node', 'bundler', 'web', 'types', 'LICENSE'],
+    files: ['node', 'bundler', 'web', 'types', SCHEMA, 'LICENSE'],
     exports: {
       '.': {
         types: './types/skpwright.d.ts',
@@ -122,6 +163,7 @@ function writePackage() {
         default: './bundler/skpwright.js',
       },
       './web': { types: './web/skpwright.d.ts', default: './web/skpwright.js' },
+      [`./${SCHEMA}`]: `./${SCHEMA}`,
     },
   });
 }

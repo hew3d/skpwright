@@ -53,7 +53,7 @@ use crate::stream_file::{Entry, OptionSet};
 use crate::{CarriedFamily, Note, NoteKind};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::{self, Debug, Write};
-use std::hash::{BuildHasherDefault, DefaultHasher, Hasher};
+use std::hash::{BuildHasherDefault, DefaultHasher};
 use std::sync::Arc;
 
 pub use loop_uses::HeldLoops;
@@ -64,8 +64,10 @@ use crate::builds::{Row, BOX_FLAG, HISTORY_BUILD, LAYER_PREVIEW, MATERIAL_THUMBN
 use crate::features::{
     Features, HatchPattern, HatchTexture, LayerFolder, PbrMaterial, PbrTexture, RenderHatch,
 };
+use crate::pack::{pack_arc, pack_enum, pack_newtype, pack_struct, Pack, Packer, Unpacker};
 use crate::remove::Removal;
 use crate::settings::{Camera, RoValue};
+use crate::sip::Sip13;
 use crate::{
     bounded_dictionaries, Animation, Attribute, Cut, Dictionary, GeometryRun, Layer, Material,
     MeshFace, Model, Owner, RawModel, RenderingOptions, SaveEntry, Scene, Style, Units, Watermark,
@@ -84,14 +86,14 @@ impl Print {
     /// of a field, `-0.0` and `0.0` included, and holds a NaN equal to
     /// itself.
     pub(crate) fn of(fields: &(impl Debug + ?Sized)) -> Print {
-        struct Sink(DefaultHasher);
+        struct Sink(Sip13);
         impl Write for Sink {
             fn write_str(&mut self, s: &str) -> fmt::Result {
                 self.0.write(s.as_bytes());
                 Ok(())
             }
         }
-        let mut sink = Sink(DefaultHasher::new());
+        let mut sink = Sink(Sip13::new());
         // The sink takes every write.
         let _ = write!(sink, "{fields:?}");
         Print(sink.0.finish())
@@ -129,6 +131,13 @@ impl Print {
     }
 }
 
+impl Print {
+    /// The fingerprint of a number that [`value`](Self::value) gave.
+    pub(crate) fn of_value(value: u64) -> Print {
+        Print(value)
+    }
+}
+
 /// The plane `[A, B, C, D]` (inches) of each face as read, which the model
 /// holds only in part: it has no offset `D`, and the stream reader
 /// normalizes `[A, B, C]`. Kept under the face's key ([`FaceKeys`]): a hash
@@ -140,13 +149,13 @@ pub(crate) struct Planes(HashMap<u64, [f64; 4], BuildHasherDefault<DefaultHasher
 impl Planes {
     /// Of the bits of `face`'s loops in order, as `vertices` place them.
     pub(crate) fn print(face: &MeshFace, vertices: &[[f64; 3]]) -> u64 {
-        let mut hash = DefaultHasher::new();
+        let mut hash = Sip13::new();
         hash.write_u32(face.pid);
         for v in face.normal {
             hash.write_u64(v.to_bits());
         }
         for ring in std::iter::once(&face.outer).chain(&face.holes) {
-            hash.write_usize(ring.len());
+            hash.write_u64(ring.len() as u64);
             for p in ring.iter().filter_map(|&i| vertices.get(i as usize)) {
                 for v in p {
                     hash.write_u64(v.to_bits());
@@ -3459,13 +3468,15 @@ impl Carried {
         within(documents.flatten(), styles, "style document")?;
         self.entity_order.check(model)?;
         self.check_constants(model)?;
+        let mut lengths: HashMap<Owner, usize> = HashMap::new();
+        if !self.nested.is_empty() {
+            for a in &model.dictionaries {
+                let held = lengths.entry(a.owner).or_default();
+                *held = held.saturating_add(a.dictionaries.len());
+            }
+        }
         for &(owner, position) in self.nested.keys() {
-            let held: usize = model
-                .dictionaries
-                .iter()
-                .filter(|a| a.owner == owner)
-                .map(|a| a.dictionaries.len())
-                .sum();
+            let held = lengths.get(&owner).copied().unwrap_or(0);
             if position >= held {
                 return Err(format!(
                     "carried nested block {position} of {owner:?}, which holds {held} dictionaries"
@@ -4389,6 +4400,201 @@ impl Carried {
         self.undecoded_constants(add);
     }
 }
+
+// ---- the packed form
+
+pack_newtype!(Print, Planes);
+pack_arc!(
+    Planes,
+    Arcs,
+    AsRead,
+    BTreeMap<String, String>,
+    HashMap<(OpaqueField, u64, u32), OpaqueValue>,
+);
+
+impl<T: Pack> Pack for Kept<T> {
+    fn pack(&self, p: &mut Packer) {
+        self.print.pack(p);
+        self.value.pack(p);
+    }
+    fn unpack(u: &mut Unpacker<'_>) -> Option<Self> {
+        Some(Kept {
+            print: Pack::unpack(u)?,
+            value: Pack::unpack(u)?,
+        })
+    }
+}
+
+pack_struct!(Arcs { offsets, circles });
+pack_struct!(TextRecords { pid, word, tail });
+pack_struct!(AsRead {
+    faces,
+    texts,
+    containers,
+    odd_boxes
+});
+pack_enum!(Site { 0 = View, 1 = Scene(at), 2 = Definition(at) });
+pack_struct!(MaterialBlock { text, unread, held });
+pack_struct!(WatermarkTimes { listed, record });
+pack_struct!(WatermarkRecord {
+    slot,
+    pid,
+    copy,
+    viewed
+});
+pack_struct!(WatermarkImage { file_name, id });
+pack_struct!(ImageSource {
+    path,
+    file_name,
+    own
+});
+pack_struct!(MaterialSource {
+    stored,
+    image,
+    stream_places
+});
+pack_struct!(Transparency { value, flag });
+pack_struct!(LayerColour {
+    opacity,
+    flag,
+    promo
+});
+pack_struct!(ReadSource {
+    source,
+    image,
+    texture
+});
+pack_struct!(CurrentIdentity {
+    style,
+    name,
+    guid,
+    strokes
+});
+pack_struct!(NestedBlock {
+    payload,
+    unknown,
+    loose
+});
+pack_enum!(OpaqueField {
+    0 = DefinitionLayer, 1 = DefinitionMiddle, 2 = EdgeWithoutVertices, 3 = GuideTail,
+    4 = LoopConvex, 5 = LoopUses, 6 = SpaceDefinitions, 7 = SpaceMaterial, 8 = StyleItems,
+    9 = UnlistedEdges,
+});
+pack_enum!(OpaqueValue {
+    0 = Layer(v), 1 = LayerNotKept, 2 = Bytes(v), 3 = Items(v), 4 = Edge(v), 5 = Uses(v),
+    6 = Material(v), 7 = Definitions(v), 8 = Unlisted(v),
+});
+pack_struct!(DefinitionLayer { layer, null_active });
+pack_struct!(EndlessEdge {
+    pid,
+    flags,
+    layer,
+    material
+});
+pack_struct!(UnlistedEdges { edges, places });
+pack_struct!(Unrecognized {
+    records,
+    entries,
+    renewed,
+    newer
+});
+
+/// `dropped` is filled by a write alone.
+impl Pack for OpaqueValues {
+    fn pack(&self, p: &mut Packer) {
+        let OpaqueValues {
+            owned,
+            entities,
+            dropped: _,
+        } = self;
+        owned.pack(p);
+        entities.pack(p);
+    }
+    fn unpack(u: &mut Unpacker<'_>) -> Option<Self> {
+        Some(OpaqueValues {
+            owned: Pack::unpack(u)?,
+            entities: Pack::unpack(u)?,
+            dropped: BTreeMap::new(),
+        })
+    }
+}
+
+macro_rules! pack_carried {
+    ($($f:ident),+ $(,)?) => {
+        /// The fields a write alone fills are left out.
+        impl Pack for Carried {
+            fn pack(&self, p: &mut Packer) {
+                let Carried {
+                    $($f,)+
+                    display_records_dropped: _,
+                    current_guid_dropped: _,
+                } = self;
+                $($f.pack(p);)+
+            }
+            fn unpack(u: &mut Unpacker<'_>) -> Option<Self> {
+                $(let $f = Pack::unpack(u)?;)+
+                Some(Carried {
+                    $($f,)+
+                    display_records_dropped: Records::new(),
+                    current_guid_dropped: None,
+                })
+            }
+        }
+    };
+}
+pack_carried!(
+    hidden_aspect,
+    image_copies,
+    watermark_times,
+    planes,
+    arcs,
+    as_read,
+    working,
+    documented,
+    cameras,
+    paint_flags,
+    blank_page_names,
+    camera_ups,
+    scene_words,
+    current_identity,
+    definition_ids,
+    active_sections,
+    scene_flags,
+    display_records,
+    own_row_display,
+    meta_strings,
+    option_sets,
+    stream_option_sets,
+    early_display,
+    line_colours,
+    unnumbered,
+    material_blocks,
+    material_previews,
+    layer_previews,
+    layer_colours,
+    material_folders,
+    layer_folders,
+    active_style,
+    watermark_images,
+    watermark_records,
+    watermarks_read,
+    old_colours,
+    style_texts,
+    current_text,
+    current_guid,
+    nested,
+    material_sources,
+    material_transparency,
+    slot_owners,
+    stream_definitions,
+    opaque,
+    entity_order,
+    thumbnail_names,
+    values,
+    unrecognized,
+    constants,
+    constant_holders,
+);
 
 #[cfg(test)]
 mod moves_tests;

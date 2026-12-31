@@ -1,7 +1,63 @@
 //! The package's logic as plain functions, with no JavaScript types, so it
 //! also compiles and is tested natively.
 
-use skpwright::{Container, ErrorKind, Model, Release, WriteEnv};
+use skpwright::{Container, ErrorKind, Model, ReadOptions, Release, WriteEnv};
+
+/// A failed call: the library's kind of error and the message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub kind: ErrorKind,
+    pub message: String,
+}
+
+impl Error {
+    fn invalid(message: String) -> Error {
+        Error {
+            kind: ErrorKind::InvalidInput,
+            message,
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<skpwright::Error> for Error {
+    fn from(e: skpwright::Error) -> Error {
+        Error {
+            kind: e.kind(),
+            message: e.to_string(),
+        }
+    }
+}
+
+impl From<Error> for String {
+    fn from(e: Error) -> String {
+        e.message
+    }
+}
+
+impl PartialEq<&str> for Error {
+    fn eq(&self, message: &&str) -> bool {
+        self.message == *message
+    }
+}
+
+impl PartialEq<String> for Error {
+    fn eq(&self, message: &String) -> bool {
+        self.message == *message
+    }
+}
+
+fn not_sketchup() -> Error {
+    Error {
+        kind: ErrorKind::NotSketchUp,
+        message: NOT_SKETCHUP.into(),
+    }
+}
 
 /// The message for bytes that are neither container.
 pub const NOT_SKETCHUP: &str = "not a SketchUp file";
@@ -28,7 +84,9 @@ fn info(
     Info {
         container: match container {
             Container::Archive => "archive",
-            _ => "stream",
+            Container::Stream => "stream",
+            // A model not read from a file.
+            _ => "",
         },
         target: release.map(Release::name),
         version,
@@ -38,40 +96,54 @@ fn info(
 
 /// Identify a file. No model is built: a stream file is read by its header
 /// alone, an archive is opened as a [`skpwright::Document`] is.
-pub fn inspect(bytes: &[u8]) -> Result<Info, String> {
-    match skpwright::inspect(bytes) {
+pub fn inspect(bytes: &[u8]) -> Result<Info, Error> {
+    inspect_with(bytes, &ReadOptions::new())
+}
+
+/// [`inspect`] within the limits of `options`.
+pub fn inspect_with(bytes: &[u8], options: &ReadOptions) -> Result<Info, Error> {
+    match skpwright::inspect_with(bytes, options) {
         Ok(found) => Ok(info(
             found.container,
             found.release,
             found.version,
             found.revision,
         )),
-        Err(e) if e.kind() == ErrorKind::NotSketchUp => Err(NOT_SKETCHUP.into()),
-        Err(e) => Err(e.to_string()),
+        Err(e) if e.kind() == ErrorKind::NotSketchUp => Err(not_sketchup()),
+        Err(e) => Err(e.into()),
     }
 }
 
 /// Read a file as [`Model::parse`] does: its model, and what [`inspect`]
 /// says of it. Only the entries of an archive that the model takes are
 /// read, so a damaged one it can do without does not refuse the file.
-pub fn open(bytes: &[u8]) -> Result<(Info, Model), String> {
+pub fn open(bytes: &[u8]) -> Result<(Info, Model), Error> {
+    open_with(bytes, &ReadOptions::new())
+}
+
+/// [`open`] within the limits of `options`.
+pub fn open_with(bytes: &[u8], options: &ReadOptions) -> Result<(Info, Model), Error> {
     if skpwright::detect_container(bytes) == Container::Unknown {
-        return Err(NOT_SKETCHUP.into());
+        return Err(not_sketchup());
     }
-    let model = Model::parse(bytes).map_err(|e| e.to_string())?;
+    let model = Model::parse_with(bytes, options)?;
+    Ok((info_of(&model), model))
+}
+
+/// What the file a model was read from is.
+pub fn info_of(model: &Model) -> Info {
     // A model of a revision newer than the library knows is read as the
     // newest known; the diagnostic keeps the file's own number.
     let newer = model.diagnostics().iter().find_map(|d| match d {
         skpwright::Diagnostic::NewerRevision { revision, .. } => Some(*revision),
         _ => None,
     });
-    let info = info(
+    info(
         model.container(),
         model.release(),
         model.version().to_string(),
         newer.or(model.revision()),
-    );
-    Ok((info, model))
+    )
 }
 
 /// The names of every release, oldest first.
@@ -81,8 +153,9 @@ pub fn targets() -> Vec<String> {
 
 /// The release a name picks out: one of the names of `Release::ALL`, and
 /// nothing else.
-pub fn target(name: &str) -> Result<Release, String> {
-    name.parse::<Release>().map_err(|_| unknown_target(name))
+pub fn target(name: &str) -> Result<Release, Error> {
+    name.parse::<Release>()
+        .map_err(|_| Error::invalid(unknown_target(name)))
 }
 
 /// The message for a name that is no target.
@@ -91,14 +164,14 @@ pub fn unknown_target(name: &str) -> String {
 }
 
 /// A save time from a JavaScript number: whole seconds that fit a `u32`.
-pub fn unix_time(seconds: f64) -> Result<u32, String> {
+pub fn unix_time(seconds: f64) -> Result<u32, Error> {
     if seconds.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&seconds) {
         Ok(seconds as u32)
     } else {
-        Err(format!(
+        Err(Error::invalid(format!(
             "unixTime must be a whole number of seconds from 0 to {}, not {seconds}",
             u32::MAX
-        ))
+        )))
     }
 }
 
@@ -112,10 +185,8 @@ pub fn convert(
     model: &Model,
     release: Release,
     env: WriteEnv,
-) -> Result<(Vec<u8>, Vec<String>), String> {
-    let written = model
-        .to_bytes(&skpwright::WriteOptions::new().release(release).env(env))
-        .map_err(|e| e.to_string())?;
+) -> Result<(Vec<u8>, Vec<String>), Error> {
+    let written = model.to_bytes(&skpwright::WriteOptions::new().release(release).env(env))?;
     let notes = written.notes.iter().map(|n| n.to_string()).collect();
     Ok((written.bytes, notes))
 }

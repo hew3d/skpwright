@@ -15,6 +15,7 @@
     )
 )]
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use crate::handles::Container;
@@ -67,6 +68,22 @@ pub(crate) fn color_and_average(material: &Material) -> Option<[Option<[u8; 4]>;
 }
 
 impl Model {
+    /// The positions of the materials on faces of image definitions.
+    pub(crate) fn image_paint(&self) -> HashSet<usize> {
+        self.definitions()
+            .filter(|&d| {
+                self.definition(d)
+                    .is_some_and(|d| d.kind() == DefinitionKind::Image)
+            })
+            .filter_map(|d| self.run(Entities::Definition(d)))
+            .flat_map(|r| r.mesh.faces.iter())
+            .flat_map(|f| [f.front_material, f.back_material])
+            .flatten()
+            .filter(|&slot| slot != 0)
+            .filter_map(|slot| self.raw.material_slot(slot))
+            .collect()
+    }
+
     /// The handle of the material at a position of the raw list.
     pub(crate) fn material_at(&self, position: usize) -> Option<MaterialId> {
         self.tables.materials.id(position).map(MaterialId)
@@ -415,6 +432,30 @@ impl<'a> MaterialRef<'a> {
                 ..
             }
         )
+    }
+
+    /// Whether the front or the back of a face of an image definition is
+    /// painted with the material. SketchUp's material list leaves out the
+    /// materials of placed images.
+    pub fn is_image_material(&self) -> bool {
+        let model = self.model;
+        let painted = model.raw.image_paint(|| model.image_paint());
+        painted.contains(&self.position)
+    }
+
+    /// The second color a texture that is not colorized stores beside its
+    /// average; `None` for a solid material, a colorized texture and a file
+    /// that states none. A write keeps it, and it is the material's
+    /// [`color`](Self::color) only where no average is stored.
+    pub fn texture_second_color(&self) -> Option<Color> {
+        match *self.material {
+            Material::Textured {
+                colorized: false,
+                texture_avg_rgba,
+                ..
+            } => texture_avg_rgba.map(color),
+            _ => None,
+        }
     }
 
     /// The average color of the texture's image, as stored; `None` for a

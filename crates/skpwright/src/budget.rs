@@ -328,6 +328,34 @@ impl Budget {
     }
 }
 
+/// The bytes a `BTreeMap` of `n` entries allocates, at most. A node has room
+/// for 11 entries, and each but the root holds 5 at least; an inner node also
+/// holds the addresses of those below it.
+pub(crate) fn tree_bytes<K, V>(n: usize) -> usize {
+    use std::mem::size_of;
+    let nodes = match n {
+        0 => 0,
+        1..=11 => 1,
+        n => n.saturating_add(4) / 5,
+    };
+    let entry = size_of::<K>().saturating_add(size_of::<V>());
+    let links = 14usize.saturating_mul(size_of::<usize>());
+    nodes.saturating_mul(entry.saturating_mul(11).saturating_add(links))
+}
+
+/// The bytes a `HashMap` made for `n` entries allocates, at most: its places
+/// are a power of two, an eighth of them free, with a byte beside each.
+pub(crate) fn table_bytes<K, V>(n: usize) -> usize {
+    let places = match n {
+        0 => return 0,
+        1..=14 => 16,
+        n => (n.saturating_mul(8) / 7).saturating_add(1),
+    };
+    let places = places.checked_next_power_of_two().unwrap_or(usize::MAX);
+    let place = std::mem::size_of::<(K, V)>().saturating_add(1);
+    places.saturating_mul(place).saturating_add(64)
+}
+
 /// The bytes of the file at `path`, their length taken from the memory of
 /// `budget`. A file longer than what is left is not read.
 pub(crate) fn read_file(path: &Path, budget: &Budget) -> Result<Vec<u8>, Error> {

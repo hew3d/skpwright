@@ -1230,6 +1230,8 @@ fn produced_elsewhere(kind: NoteKind) -> bool {
         | NoteKind::CarriedValueReplaced(F::ArchiveEntry)
         // `constants_kept`
         | NoteKind::CarriedValueReplaced(F::Constant)
+        // Made by a load, not by a write: `json_state`
+        | NoteKind::CarriedSectionIgnored
     )
 }
 

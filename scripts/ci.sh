@@ -41,7 +41,19 @@ step "test (mutation, release rules)" cargo test --release -p skpwright --featur
 # stable tier.
 step "clippy (stable lib)" cargo clippy -p skpwright --lib -- -D warnings
 step "test (api-tests)" cargo test --release -p skpwright-api-tests
+step "api table" cargo run --release -p skpwright-apigen -- check
+rm -rf target/corpus-json
+step "corpus as JSON" cargo run --release -p skpwright --features unstable --example json_documents -- corpus target/corpus-json
+step "json schema" cargo run --release -p skpwright-apigen -- validate target/corpus-json crates/skpwright/tests/json_fixtures
 step "check (capi)" cargo check -p skpwright-capi
+# The script links the static library as cc does, which Windows does not.
+case "$(uname)" in
+  Linux | Darwin) step "C programs" ./scripts/capi-test.sh ;;
+  *)
+    echo
+    echo "ci: C programs skipped on $(uname) (Linux and macOS only)"
+    ;;
+esac
 step "doc" env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -p skpwright
 
 # cargo-semver-checks, pinned; installed once into SKPWRIGHT_CI_TOOLS (not the

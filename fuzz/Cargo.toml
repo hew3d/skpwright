@@ -42,3 +42,9 @@ name = "edit"
 path = "fuzz_targets/edit.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "json"
+path = "fuzz_targets/json.rs"
+test = false
+doc = false

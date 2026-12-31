@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// The commands run on each input; `copy` also writes its output.
+/// The commands run on each input; `copy` and `build` also write their output.
+/// `build` reads the input as JSON, so it gets the mutated bytes as a
+/// damaged document: a parse failure is the expected outcome, a panic is not.
 const COMMANDS: &[&[&str]] = &[
     &["id"],
     &["verify"],
@@ -17,6 +19,7 @@ const COMMANDS: &[&[&str]] = &[
     &["json"],
     &["mesh"],
     &["copy"],
+    &["build"],
 ];
 
 /// The most resident memory one command takes: `verify` of the shared-stream
@@ -82,7 +85,7 @@ fn run_case(input: &Path, data: &[u8]) -> Vec<String> {
     for command in COMMANDS {
         let mut run = Command::new(env!("CARGO_BIN_EXE_skpwright"));
         run.args(*command).arg(input);
-        if command[0] == "copy" {
+        if matches!(command[0], "copy" | "build") {
             let _ = std::fs::remove_file(&output);
             run.arg(&output);
         }

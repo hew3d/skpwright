@@ -107,7 +107,7 @@ export const libraries: readonly LibraryText[] = [
     installLine: 'cargo add skpwright',
     fromRelease: 'The crate is skpwright on crates.io.',
     about:
-      'The library itself: a pure-Rust crate whose only dependency is a DEFLATE decoder.',
+      'The library itself: a pure-Rust crate with two dependencies, a DEFLATE decoder and a JSON parser.',
     exampleCaption: 'Convert chair.skp for SketchUp 2017 and print what that release cannot hold. Every release has a constant, Release::R3 to Release::R2027.',
     example: `use skpwright::{Model, Release, WriteOptions};
 

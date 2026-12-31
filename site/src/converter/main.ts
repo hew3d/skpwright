@@ -173,7 +173,7 @@ function render(): void {
   ui.fileName.textContent = chosen?.file.name ?? '';
   ui.fileSize.textContent = chosen ? strings.fileSize(chosen.file.size) : '';
   show(ui.source, open);
-  ui.source.textContent = open && info ? strings.source(info.target ?? info.version) : '';
+  ui.source.textContent = open && info ? strings.source(info.target ?? info.version ?? '') : '';
   const ignored = state === 'ready' && chosen?.others === true;
   show(ui.ignored, ignored);
   ui.ignored.textContent = ignored ? strings.ignoredFiles(chosen!.file.name) : '';

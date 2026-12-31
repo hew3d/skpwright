@@ -15,6 +15,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 js-sys = "0.3"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 skpwright = { path = "../../crates/skpwright", version = "0.11.0" }
 wasm-bindgen = "0.2"
 

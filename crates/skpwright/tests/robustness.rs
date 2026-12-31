@@ -166,3 +166,87 @@ fn mutated_corpus_files_never_panic() {
         failures.join("\n")
     );
 }
+
+/// The input of the `json` body for a document as written: its text without
+/// the carried section, a 0 byte, and the packed values of the section. As
+/// `section_seed` of `tools/fuzz_seeds.py` makes it.
+#[cfg(feature = "unstable")]
+fn json_input(json: &str) -> Vec<u8> {
+    let (text, rest) = json.rsplit_once(",\"carried\":\"").expect("a section");
+    let (section, after) = rest.split_once('"').expect("its end");
+    let mut bytes = Vec::new();
+    for four in section.as_bytes().chunks(4) {
+        let of = |&c: &u8| match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        let held = four.iter().filter(|&&c| c != b'=');
+        let bits = held
+            .clone()
+            .map(of)
+            .fold(0u32, |n, v| n << 6 | u32::from(v));
+        let count = held.count();
+        let bits = bits << (6 * (4 - count));
+        bytes.extend(&bits.to_be_bytes()[1..count]);
+    }
+    // Before the values: the format, the checksum, the build and the roster.
+    [text.as_bytes(), after.as_bytes(), &[0], &bytes[36..]].concat()
+}
+
+/// The `json` body reaches what reads the carried values: the values as
+/// written are restored, and changed ones pass the seal and are read.
+#[cfg(feature = "unstable")]
+#[test]
+fn mutated_carried_values_are_read_and_never_panic() {
+    use skpwright::Model;
+    let read = |input: &[u8]| {
+        let text = hostile::document(input).expect("a text").into_owned();
+        let loaded = Model::from_json_with(&text, &hostile::fuzz_limits());
+        loaded.map(|l| (l.model.to_json(), l.notes))
+    };
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let (mut restored, mut damaged) = (0, 0);
+    for name in [
+        "3/box.skp",
+        "2016/annotation-order.skp",
+        "2017/feature-pack.skp",
+        "2017/box-two-materials.skp",
+        "2027/n-attr-materials.skp",
+        "2027/attr-nested.skp",
+    ] {
+        let model = Model::parse(&std::fs::read(corpus_dir().join(name)).unwrap()).unwrap();
+        let json = model.to_json();
+        let input = json_input(&json);
+        let (back, notes) = read(&input).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(notes, [], "{name}");
+        assert!(back == json, "{name}: the section is not the one written");
+
+        let split = input.iter().position(|&b| b == 0).unwrap() + 1;
+        for k in 0..400 {
+            let (what, packed) = mutate(&mut rng, &input[split..]);
+            let input = [&input[..split], &packed].concat();
+            // The whole body writes the model for every release.
+            if k % 40 == 0 {
+                let ran = catch_unwind(|| hostile::on_small_stack(&input, hostile::json));
+                assert!(ran.is_ok(), "{name}: {what}");
+            }
+            let ran = catch_unwind(|| read(&input));
+            match ran.unwrap_or_else(|_| panic!("{name}: {what}")) {
+                Ok((_, notes)) if notes.is_empty() => restored += 1,
+                Ok((_, notes)) => {
+                    assert!(
+                        notes[0].message().contains("is damaged"),
+                        "{name}: {notes:?}"
+                    );
+                    damaged += 1;
+                }
+                Err(e) => assert_eq!(e.kind(), skpwright::ErrorKind::Limit, "{name}: {what}: {e}"),
+            }
+        }
+    }
+    assert!(restored > 100, "{restored} changed sections restored");
+    assert!(damaged > 100, "{damaged} changed sections refused");
+}

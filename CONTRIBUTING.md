@@ -95,6 +95,7 @@ that license.
 - Documentation and comments are concise, impersonal, and independent of
   dates: state facts about the format and the code, not the narrative of
   discovering them.
-- The core crate's only runtime dependency is its DEFLATE decoder;
-  test-only dependencies belong under `dev-dependencies`.
+- The core crate's runtime dependencies are its DEFLATE decoder and
+  its JSON parser; test-only dependencies belong under
+  `dev-dependencies`.
 - Python tooling is standard-library only.

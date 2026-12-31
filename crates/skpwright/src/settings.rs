@@ -207,6 +207,8 @@ impl Camera {
 pub(crate) struct RoField {
     pub name: &'static str,
     pub kind: RoKind,
+    /// The kind of the field's value in the model.
+    pub holds: RoKind,
     pub tag: u16,
     pub off17: Option<usize>,
     pub item: Option<u32>,
@@ -285,7 +287,7 @@ macro_rules! rendering_options {
         }
 
         pub(crate) const RO_FIELDS: &[RoField] = &[
-            $( RoField { name: stringify!($name), kind: RoKind::$kind, tag: $tag, off17: $off, item: $item }, )*
+            $( RoField { name: stringify!($name), kind: RoKind::$kind, holds: <$ty as RoStore>::KIND, tag: $tag, off17: $off, item: $item }, )*
         ];
 
         impl RenderingOptions {
@@ -317,10 +319,14 @@ macro_rules! rendering_options {
 
 /// Conversion between a field's Rust type and [`RoValue`].
 pub(crate) trait RoStore: Sized {
+    /// What [`to_value`](Self::to_value) gives, which is not always the kind
+    /// a file stores.
+    const KIND: RoKind;
     fn from_value(v: RoValue) -> Option<Self>;
     fn to_value(&self) -> Option<RoValue>;
 }
 impl RoStore for bool {
+    const KIND: RoKind = RoKind::Bool;
     fn from_value(v: RoValue) -> Option<Self> {
         match v {
             RoValue::Bool(b) => Some(b),
@@ -333,6 +339,7 @@ impl RoStore for bool {
     }
 }
 impl RoStore for u32 {
+    const KIND: RoKind = RoKind::U32;
     fn from_value(v: RoValue) -> Option<Self> {
         match v {
             RoValue::U32(x) => Some(x),
@@ -345,6 +352,7 @@ impl RoStore for u32 {
     }
 }
 impl RoStore for [u8; 4] {
+    const KIND: RoKind = RoKind::Rgba;
     fn from_value(v: RoValue) -> Option<Self> {
         match v {
             RoValue::Rgba(c) => Some(c),
@@ -356,6 +364,7 @@ impl RoStore for [u8; 4] {
     }
 }
 impl RoStore for f64 {
+    const KIND: RoKind = RoKind::F64;
     fn from_value(v: RoValue) -> Option<Self> {
         match v {
             RoValue::F64(x) => Some(x),
@@ -367,6 +376,7 @@ impl RoStore for f64 {
     }
 }
 impl RoStore for f32 {
+    const KIND: RoKind = RoKind::F32;
     fn from_value(v: RoValue) -> Option<Self> {
         match v {
             RoValue::F32(x) => Some(x),
@@ -378,6 +388,7 @@ impl RoStore for f32 {
     }
 }
 impl<T: RoStore> RoStore for Option<T> {
+    const KIND: RoKind = T::KIND;
     fn from_value(v: RoValue) -> Option<Self> {
         Some(T::from_value(v))
     }
@@ -1602,6 +1613,20 @@ pub struct TextDefaults {
     pub leader: u32,
 }
 
+impl Default for TextDefaults {
+    /// What the writers store for a model without its own.
+    fn default() -> TextDefaults {
+        TextDefaults {
+            font: None,
+            screen_font: None,
+            arrow: 3,
+            leader_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
+            screen_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
+            leader: 2,
+        }
+    }
+}
+
 /// Defaults for new dimensions (§10.11, §16.13).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DimensionDefaults {
@@ -1626,4 +1651,21 @@ pub struct DimensionDefaults {
     pub hide_foreshortened: bool,
     /// Expert Dimension Settings ▸ Hide when too small.
     pub hide_small: bool,
+}
+
+impl Default for DimensionDefaults {
+    /// What the writers store for a model without its own.
+    fn default() -> DimensionDefaults {
+        DimensionDefaults {
+            font: None,
+            aligned: false,
+            arrow: 1,
+            text_position: 3,
+            color: [0x3F, 0x3F, 0x3F, 0xFF],
+            highlight_non_associated: false,
+            radius_prefix: true,
+            hide_foreshortened: false,
+            hide_small: false,
+        }
+    }
 }

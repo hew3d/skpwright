@@ -13,3 +13,17 @@ crates/skpwright/tests/oracle.json -text
 *.sh text eol=lf
 *.pc.in text eol=lf
 corpus/truth/**/*.gz binary
+
+# `skpwright-apigen check` compares these byte for byte with what it
+# generates from LF input, on Windows too.
+api/** text eol=lf
+crates/skpwright-apigen/templates/** text eol=lf
+crates/skpwright-capi/include/** text eol=lf
+crates/skpwright-capi/src/** text eol=lf
+crates/skpwright-capi/tests/c/** text eol=lf
+bindings/wasm/src/** text eol=lf
+bindings/wasm/types/** text eol=lf
+bindings/wasm/test/** text eol=lf
+bindings/python/src/** text eol=lf
+bindings/python/python/** text eol=lf
+bindings/python/tests/** text eol=lf

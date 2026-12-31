@@ -18,12 +18,14 @@ exclude = ["tests/", "examples/"]
 all-features = false
 
 # The core library keeps its runtime dependencies minimal so it drops
-# cleanly into any build: only a pure-Rust DEFLATE decoder, needed for the
-# 2026 container's ZIP archive. Test-only deps live under
-# dev-dependencies.
+# cleanly into any build: a pure-Rust DEFLATE decoder, needed for the 2026
+# container's ZIP archive, and a JSON parser for `Model::from_json`.
+# Test-only deps live under dev-dependencies.
 
 [dependencies]
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+# `float_roundtrip` reads each number to the double it prints.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [features]
 # Hooks for the mutation test (`docs/DEVELOPMENT.md`): one release rule
@@ -33,10 +35,6 @@ mutation = ["unstable"]
 # The unstable tier: `skpwright::unstable`, exempt from the stability
 # promise (`docs/DEVELOPMENT.md`). The core's own tests and examples need it.
 unstable = []
-
-[dev-dependencies]
-# `float_roundtrip` reads each number of a dump to the double it prints.
-serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [[example]]
 name = "probes"

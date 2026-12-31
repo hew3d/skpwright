@@ -2,16 +2,40 @@
 //! decoding or encoding logic lives here. See `include/skpwright.h` for the C header.
 //!
 //! Lifecycle: `skpwright_open`/`skpwright_parse` return an opaque handle; query
-//! it with the accessors; release it with `skpwright_free`. Returned strings
-//! are owned by the handle and valid until `skpwright_free`, except where the
-//! header says otherwise. A handle is used by one thread at a time.
+//! it with the accessors; release it with `skpwright_free`. The JSON strings
+//! are owned by the handle and valid until the next call that changes the
+//! model, or `skpwright_free`; the header has the rule for every string. A
+//! handle is used by one thread at a time.
 
-use std::cell::RefCell;
+mod generated {
+    //! What `skpwright-apigen generate` writes.
+    // The same text is written for every type, so that some of it says more
+    // than one type needs.
+    #![allow(clippy::needless_borrow, clippy::needless_borrows_for_generic_args)]
+    #![allow(clippy::needless_option_as_deref, clippy::redundant_closure)]
+    #![allow(clippy::useless_asref)]
+    #![allow(clippy::too_many_arguments, clippy::missing_safety_doc)]
+    // An enum that can grow has an arm for that, which nothing reaches where
+    // the core crate is built with `unstable`.
+    #![allow(unreachable_patterns)]
+
+    pub(crate) mod calls;
+    // Every package has the same module, and each uses a part of it.
+    #[allow(dead_code)]
+    pub(crate) mod values;
+}
+#[cfg(test)]
+mod lifetime_tests;
+mod support;
+#[cfg(test)]
+mod values_tests;
+
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null;
 
-use skpwright::Release;
+use skpwright::{ErrorKind, Release};
 
 /// Run `f`, mapping a panic to `on_panic` so no unwind crosses the FFI
 /// boundary. The panic itself is the Rust panic hook's output on stderr,
@@ -21,7 +45,7 @@ use skpwright::Release;
 fn guard<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| {
         const MESSAGE: &str = "skpwright: internal error (panic caught at the C ABI boundary)";
-        set_error(MESSAGE);
+        set_error_of(ErrorKind::Internal, MESSAGE);
         // A failed write to stderr must not panic again here.
         let _ =
             std::io::Write::write_all(&mut std::io::stderr(), format!("{MESSAGE}\n").as_bytes());
@@ -32,6 +56,8 @@ fn guard<T>(on_panic: T, f: impl FnOnce() -> T) -> T {
 thread_local! {
     /// The message of the most recent failed call on this thread.
     static LAST_ERROR: RefCell<CString> = RefCell::new(CString::default());
+    /// The number of its kind.
+    static LAST_KIND: Cell<i32> = const { Cell::new(0) };
 }
 
 /// A string as a C string: an interior NUL byte is dropped, so the
@@ -41,13 +67,27 @@ fn c_string(s: &str) -> CString {
     CString::new(clean).unwrap_or_default()
 }
 
-/// Record `message` as this thread's last error. It replaces the previous
-/// message, and the pointer `skpwright_last_error` gave for that one.
+/// Record `message`, about an argument, as this thread's last error. It
+/// replaces the previous message, and the pointer `skpwright_last_error` gave
+/// for that one.
 fn set_error(message: &str) {
+    set_error_of(ErrorKind::InvalidInput, message);
+}
+
+/// Record an error of the library.
+fn set_library_error(e: &skpwright::Error) {
+    set_error_of(e.kind(), &e.to_string());
+}
+
+/// Record an error of a kind, and return the kind's number.
+fn set_error_of(kind: ErrorKind, message: &str) -> i32 {
     let message = c_string(message);
+    let number = support::kind_number(kind);
+    let _ = LAST_KIND.try_with(|k| k.set(number));
     // `try_with` fails only while the thread's storage is being torn down;
     // there is no caller left to report to then.
     let _ = LAST_ERROR.try_with(|e| *e.borrow_mut() = message);
+    number
 }
 
 /// The C string of the empty message.
@@ -70,7 +110,8 @@ fn release_cname(release: Release) -> Option<&'static CStr> {
 
 /// Opaque handle: the parsed model, a cache for the JSON strings so the
 /// pointers returned by `skpwright_model_json` and `skpwright_mesh_json`
-/// stay valid until `skpwright_free`, and the notes of the last successful
+/// stay valid until the next call that changes the model (`support::change`
+/// frees them) or `skpwright_free`, and the notes of the last successful
 /// write, which a write through a `const` handle replaces (hence the
 /// `RefCell`).
 pub struct SkpwrightModel {
@@ -160,7 +201,7 @@ fn write_release_to(h: &SkpwrightModel, path: &str, release: Release) -> i32 {
     {
         Ok(written) => written,
         Err(e) => {
-            set_error(&e.to_string());
+            set_library_error(&e);
             return 2;
         }
     };
@@ -170,7 +211,7 @@ fn write_release_to(h: &SkpwrightModel, path: &str, release: Release) -> i32 {
             0
         }
         Err(e) => {
-            set_error(&e.to_string());
+            set_error_of(ErrorKind::Io, &e.to_string());
             2
         }
     }
@@ -191,7 +232,7 @@ pub unsafe extern "C" fn skpwright_open(path: *const c_char) -> *mut SkpwrightMo
         match skpwright::Model::read(path) {
             Ok(model) => new_handle(model),
             Err(e) => {
-                set_error(&e.to_string());
+                set_library_error(&e);
                 std::ptr::null_mut()
             }
         }
@@ -214,7 +255,7 @@ pub unsafe extern "C" fn skpwright_parse(data: *const u8, len: usize) -> *mut Sk
         match skpwright::Model::parse(bytes) {
             Ok(model) => new_handle(model),
             Err(e) => {
-                set_error(&e.to_string());
+                set_library_error(&e);
                 std::ptr::null_mut()
             }
         }
@@ -367,7 +408,7 @@ pub unsafe extern "C" fn skpwright_write_buffer(
                 0
             }
             Err(e) => {
-                set_error(&e.to_string());
+                set_library_error(&e);
                 2
             }
         }
@@ -447,7 +488,7 @@ pub extern "C" fn skpwright_last_error() -> *const c_char {
 }
 
 /// The whole model as a NUL-terminated UTF-8 JSON string, owned by `m` (valid
-/// until `skpwright_free`). Returns NULL if `m` is NULL, and sets the error.
+/// until the next call that changes `m`, or `skpwright_free`). Returns NULL if `m` is NULL, and sets the error.
 ///
 /// # Safety
 /// `m` must be NULL or a handle returned by
@@ -471,7 +512,7 @@ pub unsafe extern "C" fn skpwright_model_json(m: *mut SkpwrightModel) -> *const 
 }
 
 /// The concrete mesh as NUL-terminated UTF-8 JSON, owned by `m` (valid until
-/// `skpwright_free`): per-run vertices (meters) / edges / faces, plus the
+/// the next call that changes `m`, or `skpwright_free`): per-run vertices (meters) / edges / faces, plus the
 /// composed `scene` leaves (run + row-major 4×4 world matrix + inherited
 /// material slot) — everything needed to assemble the world-space model.
 /// Returns NULL if `m` is NULL, and sets the error. It also returns NULL,
@@ -492,7 +533,7 @@ pub unsafe extern "C" fn skpwright_mesh_json(m: *mut SkpwrightModel) -> *const c
             match handle.model.mesh_json() {
                 Ok(json) => handle.mesh_json = CString::new(json).ok(),
                 Err(e) => {
-                    set_error(&e.to_string());
+                    set_library_error(&e);
                     return null();
                 }
             }

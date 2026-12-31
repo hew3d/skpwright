@@ -6,6 +6,7 @@ members = [
     "crates/skpwright-cli",
     "crates/skpwright-capi",
     "crates/skpwright-api-tests",
+    "crates/skpwright-apigen",
 ]
 
 [workspace.package]

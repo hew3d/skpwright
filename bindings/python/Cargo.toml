@@ -20,7 +20,8 @@ test = false
 doctest = false
 
 [dependencies]
-pyo3 = { version = "0.30", features = ["abi3-py310"] }
+pyo3 = { version = "0.30", features = ["abi3-py310", "multiple-pymethods"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
 skpwright = { path = "../../crates/skpwright", version = "0.11.0" }
 
 [profile.release]

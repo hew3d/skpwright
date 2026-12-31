@@ -19,17 +19,19 @@ back out as a file of any of those releases:
   plus the Kaitai Struct grammar [`ksy/skp.ksy`](ksy/skp.ksy), detailed
   enough to build an independent parser.
 - **A Rust SDK** — [`crates/skpwright`](crates/skpwright), a pure-Rust
-  library (its only dependency is a DEFLATE decoder) that reads meshes,
-  materials, UVs, hierarchy, layers, scenes, attributes, and the
-  document's settings (camera, rendering options, shadows, units,
-  styles, watermarks, and text/dimension annotations), and writes a
-  model as a file of any release 3 to 8 or 2013 to 2027, or edits a file
-  in place.
+  library (its dependencies are a DEFLATE decoder and a JSON parser)
+  that reads meshes, materials, UVs, hierarchy, layers, scenes,
+  attributes, and the document's settings (camera, rendering options,
+  shadows, units, styles, watermarks, and text/dimension annotations),
+  and writes a model as a file of any release 3 to 8 or 2013 to 2027, or
+  edits a file in place. A model prints as a JSON document that loads
+  back as the same model.
 - **A CLI and a C ABI** — `skpwright`, which converts a file, or every
-  file under a directory, between the supported releases, summarizes it
-  and prints it as JSON (`skpwright --help`; a file converts to release 2027
-  unless `--to` names another), and `libskpwright` with a plain-C header for
-  every other language.
+  file under a directory, between the supported releases, summarizes it,
+  prints it as JSON and builds a file from that JSON
+  (`skpwright --help`; a file converts to release 2027 unless `--to`
+  names another), and `libskpwright` with a plain-C header that has the
+  whole API for every other language.
 - **An evidence corpus** — [`corpus/`](corpus/), the authored minimal
   pairs, per-release checkpoint sets, third-party saves of releases 2021
   to 2025 and ground-truth exports behind every format claim, doubling

@@ -23,6 +23,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
+use crate::pack::{pack_arc, pack_enum, pack_struct};
 use crate::remove::Removal;
 use crate::{Owner, RawModel};
 
@@ -572,6 +573,24 @@ pub(crate) fn by_ids(model: &RawModel, beside: &Beside, run: usize, ids: &[u64])
         .filter_map(|&id| of.get_mut(&u32::try_from(id).ok()?)?.pop_front())
         .collect()
 }
+
+pack_enum!(Listed {
+    0 = Edge(at), 1 = Face(at), 2 = Instance(at), 3 = Image(at), 4 = Guide(at),
+    5 = GuidePoint(at), 6 = Polyline(at), 7 = Section(at), 8 = Text(at), 9 = Dimension(at),
+    10 = Radial(at), 11 = Snap(at),
+});
+pack_struct!(EntityOrder {
+    lists,
+    curve_ends,
+    pointer_ends,
+    made
+});
+pack_arc!(
+    BTreeMap<usize, Vec<Listed>>,
+    BTreeMap<(usize, usize), StoredEnds>,
+    BTreeMap<(usize, usize), [usize; 2]>,
+    std::collections::BTreeSet<(usize, usize)>,
+);
 
 #[cfg(test)]
 mod tests {

@@ -317,6 +317,11 @@ pub(crate) fn image_extension(image: &[u8]) -> Result<&'static str, Error> {
         .ok_or_else(|| Error::invalid_input("the image is no PNG, JPEG, BMP, TIFF or GIF".into()))
 }
 
+/// The file name `add_textured_material` gives the texture of a material.
+pub(crate) fn texture_file_name(name: &str, extension: &str) -> String {
+    format!("{name}.{extension}")
+}
+
 pub(crate) fn material_name(m: &Material) -> &str {
     match m {
         Material::Solid { name, .. } | Material::Textured { name, .. } => name,
@@ -388,7 +393,7 @@ impl Model {
         check_size(size)?;
         let name = self.unique_material_name(name, None);
         self.push_material(Material::Textured {
-            texture: Some(format!("{name}.{extension}")),
+            texture: Some(texture_file_name(&name, extension)),
             name,
             applied_size_in: Some((size[0], size[1])),
             jpeg_quality: None,
@@ -967,6 +972,39 @@ impl MaterialMut<'_> {
                     (average, color)
                 };
             }
+        }
+        Ok(())
+    }
+
+    /// Set the second color of a texture that is not colorized
+    /// ([`texture_second_color`](crate::MaterialRef::texture_second_color)),
+    /// all four channels; a 2021+ file holds red, green and blue.
+    /// [`ErrorKind::InvalidInput`](crate::ErrorKind) on a solid material and
+    /// on a colorized texture. Where no average is stored this is also the
+    /// material's [`color`](crate::MaterialRef::color).
+    pub fn set_texture_second_color(&mut self, color: Color) -> Result<(), Error> {
+        self.textured()?;
+        if matches!(
+            self.held(),
+            Material::Textured {
+                colorized: true,
+                ..
+            }
+        ) {
+            return Err(Error::invalid_input(
+                "a colorized texture has no second color".into(),
+            ));
+        }
+        let new = Some([color.r, color.g, color.b, color.a]);
+        let held = self.model.material(self.id);
+        if held.and_then(|m| m.texture_second_color()) == Some(color) {
+            return Ok(());
+        }
+        if let Material::Textured {
+            texture_avg_rgba, ..
+        } = self.raw()
+        {
+            *texture_avg_rgba = new;
         }
         Ok(())
     }

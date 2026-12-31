@@ -8,9 +8,9 @@ Reads meshes, materials (solid and textured, including embedded images
 and per-corner UVs), the component/group hierarchy with transforms,
 layers, scenes, guides, attribute dictionaries, and the document's
 settings (camera, rendering options, shadows, units, styles and
-watermarks, fonts, and text/dimension annotations), with one runtime
-dependency (a DEFLATE decoder) and **no Trimble SDK anywhere in its
-lineage**.
+watermarks, fonts, and text/dimension annotations), with two runtime
+dependencies (a DEFLATE decoder and a JSON parser) and **no Trimble SDK
+anywhere in its lineage**.
 
 Every format fact derives from observed `.skp` files, their COLLADA
 exports, and public knowledge of MFC `CArchive` serialization. The

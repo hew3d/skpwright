@@ -7,9 +7,10 @@ calls the 2026 container). One library and one API serve both, and
 every file comes out as the same `Model`. The stream container is
 `{3.x}` to `{20.x}`; the archive container is `{21.0.339}` to
 `{27.0.267}` in the observed files. The core is a pure-Rust library
-whose only dependency is a DEFLATE decoder; a CLI, a C ABI and packages
-for JavaScript and Python are built on top of it, and any language that
-can parse JSON can consume the C ABI's output.
+with two dependencies, a DEFLATE decoder and a JSON parser; a CLI, a C
+ABI and packages for JavaScript and Python are built on top of it. Each
+of the three has the whole API, and a model prints as a JSON document
+that loads back as the same model.
 
 | release | container | read | written |
 |---|---|---|---|
@@ -47,7 +48,8 @@ takes edits that change one field (see "Writing" below and
 skpwright = "0.11"
 ```
 
-The core crate's only runtime dependency is a pure-Rust DEFLATE decoder.
+The core crate has two runtime dependencies, both pure Rust: a DEFLATE
+decoder (`miniz_oxide`) and a JSON parser (`serde_json`).
 It contains no `unsafe` code, and its minimum supported Rust version is
 1.100.
 
@@ -238,12 +240,14 @@ Model-wide accessors:
 | `default_layer()`, `active_layer()`, `active_style()`, `selected_scene()`, `current_material()` | the handles the document singles out |
 | `attributes(owner)` | every attribute dictionary of an owner, in order |
 | `walk(limit)`, `placement_count(limit)` | the placement tree (see "The placement tree") |
-| `to_json()`, `mesh_json()` | the whole model, or its meshes and composed scene, as JSON |
+| `to_json()`, `Model::from_json(text)` | the model as a JSON document, and the model a document holds ("The JSON document") |
+| `mesh_json()` | the meshes and the composed scene as JSON, in meters |
 
-`to_json()` and `mesh_json()` of a model that was read and not changed
-are the JSON of the file as read. For a model changed through the API,
-or built in code, they are the JSON of that model written as the
-latest release and read back, so they show what the file would hold.
+`to_json()` prints the model's state as it stands, changed or not.
+`mesh_json()` of a model that was read and not changed is the mesh of
+the file as read. For a model changed through the API, or built in
+code, it is the mesh of that model written as the latest release and
+read back.
 
 ### Geometry
 
@@ -323,8 +327,8 @@ hold up to four. An edge can hold placements too:
 `EdgeRef::textures()` returns them, an empty slice for nearly every
 edge. Which placement of several SketchUp applies, and what a placement
 on an edge does, is not established, so the API gives the list as
-stored and attaches no meaning to its order. `uv_map` and the JSON
-surfaces use a face's first placement.
+stored and attaches no meaning to its order. `uv_map` and the mesh
+JSON use a face's first placement.
 
 A section plane holds a unit normal and an offset in inches
 (`SectionPlaneRef::plane`), in the frame of its own entity list.
@@ -736,7 +740,10 @@ another material's is refused when the model is written ("What a write
 keeps").
 
 Attribute dictionaries are read with `attributes(owner)` and replaced
-with `set_attributes(owner, dictionaries)`.
+with `set_attributes(owner, dictionaries)`. On the model itself the
+call keeps the `GeoReference` dictionary, which holds the geo-location:
+`set_attributes(OwnerId::Model, vec![])` removes every other dictionary
+of the model and leaves that one. `set_geo_location` removes it.
 
 ### Remove and move
 
@@ -1007,7 +1014,8 @@ one; no real file exists) reads as 18 with
 header revision byte that differs from `meta/meta.dat`'s is
 `Diagnostic::RevisionMismatch { meta, header }`; a missing or damaged
 `meta/meta.dat` is `Diagnostic::MalformedMeta { detail }`. All three are
-informational (not `is_desync`), and are listed in the JSON `diagnostics`
+informational (not `is_desync`), and are listed in the JSON document's
+`source.diagnostics`
 (`newer_revision`, `revision_mismatch`, `malformed_meta`) of a file that has
 them. So is `Diagnostic::SlackAfterLastRecord { at, len }` (JSON kind
 `slack_after_last_record`) of a stream-container file that holds bytes after
@@ -1589,8 +1597,8 @@ bytes of each dictionary's nested dictionaries, the order of each
 container's entities, the persistent ids of materials, layers, styles,
 scenes and the other objects that have one, and the records and archive
 entries of an archive-container file that the reader does not know.
-They sit in hidden fields that are in no JSON
-and no C structure. A write puts each one back while the object
+They sit in hidden fields that no getter returns; the JSON document
+holds them as its opaque `carried` section. A write puts each one back while the object
 it belongs to keeps its name, its place in its list and its content, and
 writes the release's default once that object is edited, renamed, moved
 or removed. A value that is not written as read, because its owner
@@ -1738,6 +1746,250 @@ matched photo, a style its strokes and the items its settings do not
 name, a font its model height, and the model its thumbnail, preview,
 classifications, active layer, current material and selected scene.
 
+## The JSON document
+
+`Model::to_json` prints a model as one JSON object and `Model::from_json`
+loads it back as the same model. A file read, printed, loaded and
+written gives the bytes and the notes that the file read and written
+gives. The test suite holds that for every corpus file: at the file's
+own release, at 2017 and at 2027.
+
+```rust,no_run
+use skpwright::{Error, Model, Release, WriteOptions};
+
+fn main() -> Result<(), Error> {
+    let model = Model::read("house.skp")?;
+    let text = model.to_json();
+
+    let loaded = Model::from_json(&text)?;
+    for note in &loaded.notes {
+        eprintln!("{}", note.message());
+    }
+    let options = WriteOptions::new().release(Release::R2017);
+    loaded.model.write("house-2017.skp", &options)?;
+    Ok(())
+}
+```
+
+| call | |
+|---|---|
+| `Model::to_json()` | the document as a `String`: the model's state as it stands. No file is written to make it |
+| `Model::to_json_with(&JsonOptions)` | the same with parts left out. `JsonOptions` has `binary` and `carried`, both `true` by default |
+| `Model::from_json(text)` | a `Loaded`, read within the default limits |
+| `Model::from_json_with(text, &ReadOptions)` | the same within the limits given; past one it fails with `ErrorKind::Limit` |
+| `Loaded::model`, `Loaded::notes` | the model, and what the load ignored |
+| `Loaded::handle(label)` | the handle text of the entity made for a label of the document |
+
+The document is in inches, like the API, and every number is printed so
+that it reads back as the same `f64`. Images and thumbnails are inside
+it as base64, so a document can be several times the size of its file.
+The schema is
+[`api/skpwright.schema.json`](../api/skpwright.schema.json) (JSON
+Schema, draft 2020-12). The npm package, the wheel and the C archive
+each carry a copy, and the test suite holds every corpus file's
+document to it.
+
+A model loaded from JSON has no file behind it: it counts as changed,
+like a model built in code.
+
+### What the document holds
+
+| key | holds |
+|---|---|
+| `skpwright` | `{"schema": 1}`. Any other number is refused |
+| `source` | what the model knows of the file it was read from: `container`, `version`, `revision`, `save_history`, `diagnostics`, `is_cut_short`. Absent for a model built in code |
+| `model` | the model-wide values: `guid`, `thumbnail`, `preview`, `camera`, `rendering`, `shadows`, `units`, `axes`, `animation`, `options`, the active layer and style, the current material, the text and dimension defaults |
+| `materials`, `layers`, `layer_folders`, `definitions`, `scenes`, `styles`, `fonts`, `watermarks`, `classifications`, `hatch_patterns`, `environments`, `snaps`, `procedures` | one array per kind, in stored order |
+| `guides`, `texts`, `dimensions`, `radial_dimensions` | the same; each element names its entity list in `within` |
+| `geometry` | one element per entity list: `within`, then `vertices`, `edges`, `faces`, `curves`, `polylines`, `guide_points`, `section_planes`, `instances`, `images` |
+| `links`, `instance_rows` | the numbers a file uses to tie a face to its material or a placement to its definition |
+| `attributes` | the attribute dictionaries, as one list of `{"owner", "dictionaries"}` in stored order |
+| `carried` | the values of the file that no key shows, as one opaque string |
+
+A key is named as the getter that returns its value: a face has
+`outer`, `holes`, `normal`, `front_material`, `back_material`, `layer`,
+`hidden` and `textures`, as `FaceRef` does. A stored value with no
+getter has a key in the same style, and a field nobody has decoded sits
+in its element's `undecoded` object. Nothing that can be worked out is
+written: no count, no bound, no reverse link. A key whose value is the
+default is left out.
+
+Values have one shape each, in the document and in every package:
+
+- A number that is not finite is the string `"NaN"`, `"Infinity"` or
+  `"-Infinity"`; a NaN with unusual bits is `"NaN:<hex>"`.
+- A 64-bit integer is a decimal string.
+- An enum without a payload is its name in snake case
+  (`"component"`). One with a payload is an object with `type` and the
+  payload's fields, or `value` for an unnamed field.
+- A struct is an object with one key per field. A `Color` is
+  `{"r", "g", "b", "a"}`.
+- Bytes are a base64 string.
+- A dictionary's entries are an array of `{"key", "value"}`, and a
+  value is `{"type": "int", "value": 3}`. A list inside a list is a bare
+  array.
+
+### Labels and references
+
+Every element whose kind has a handle has an `"id"`, a label that is
+unique in the document. One element refers to another by its label:
+
+```json
+{"id": "face:root/0", "outer": ["vertex:root/0", "vertex:root/1", "vertex:root/2"],
+ "front_material": "material:3", "layer": "layer:1"}
+```
+
+`to_json` uses the handle's text as the label (`material:3`,
+`edge:root/12`, `face:4/3`). A document written by hand can use any
+string. A loaded model gives its entities new handles, numbered in
+document order, and `Loaded::handle` gives the handle made for a label.
+For a document printed from a model as read, each handle is its label.
+
+`within` is `"root"` for the model's own entity list, or a definition's
+label. A missing `layer` is the default layer.
+
+A reference that names nothing, which a file can hold, is
+`{"raw": <number>}` with the stored number. `to_json` writes it only
+where a label would not read back as the same number.
+
+### Write a document by hand
+
+A missing key takes the value that `Model::new` or the kind's `add_*`
+call gives. An element needs its `id` and the arguments of that call:
+
+```json
+{
+  "skpwright": {"schema": 1},
+  "materials": [
+    {"id": "red", "name": "Red", "color": {"r": 200, "g": 30, "b": 30, "a": 255}}
+  ],
+  "layers": [{"id": "walls", "name": "Walls"}],
+  "geometry": [
+    {
+      "within": "root",
+      "vertices": [
+        {"id": "a", "point": [0, 0, 0]},
+        {"id": "b", "point": [39.37007874015748, 0, 0]},
+        {"id": "c", "point": [39.37007874015748, 39.37007874015748, 0]},
+        {"id": "d", "point": [0, 39.37007874015748, 0]}
+      ],
+      "edges": [
+        {"id": "ab", "ends": ["a", "b"]},
+        {"id": "bc", "ends": ["b", "c"]},
+        {"id": "cd", "ends": ["c", "d"]},
+        {"id": "da", "ends": ["d", "a"]}
+      ],
+      "faces": [
+        {"id": "floor", "outer": ["a", "b", "c", "d"], "holes": [],
+         "front_material": "red", "layer": "walls"}
+      ]
+    }
+  ]
+}
+```
+
+`skpwright build` writes that as a file with one square face, and
+`skpwright validate` finds nothing in it.
+
+The loader restores what the document holds and applies none of the
+rules of the `add_*` calls:
+
+- It makes no edge for a face. Edges are elements of their own.
+- It does not weld points, make a name unique or refuse a definition
+  placed in itself. `Model::validate` reports such content and a
+  checked write refuses what SketchUp refuses, as for a file.
+- A missing `persistent_id` is the next free number, given in document
+  order.
+- Without `links`, the document's layers come after the default layer,
+  as after `add_layer`, so the first one listed is `layer:1`.
+- Without `geometry`, each definition gets an empty entity list.
+- A default covers an element's own keys. A procedure listed without
+  `model.procedure_kinds` loads without the kind that `add_procedure`
+  would add.
+
+### What a load refuses
+
+A load fails with `ErrorKind::InvalidInput` and a message that starts
+with the place, as `/materials/0: the key "name" is missing`. It
+refuses:
+
+- text that is not JSON, or JSON nested more than 128 levels deep;
+- a schema number other than 1;
+- a key the schema does not have at that place;
+- a value of the wrong type;
+- a label given twice, and a reference to a label no element has;
+- a label of the wrong kind where the file stores one kind only: a
+  `geometry` element's `active_section_plane` names a section plane of
+  that element, or is `{"raw": <number>}`;
+- a byte value that was left out (`binary: false`).
+
+It checks nothing else.
+
+### Lengths
+
+A file stores lengths in inches, and the model also holds each in
+meters. Where the two do not convert into each other bit for bit, the
+element has a `stored` object that holds the exact pair beside the key:
+
+```json
+{"point": [12.5, 0, 0], "stored": {"point": {"meters": [0.3175, 0, 0]}}}
+```
+
+Edit the key and the `stored` entry for it is dropped on load. The fog
+distances of the rendering settings are `fog_start_m` and `fog_end_m`,
+in meters, as the Rust fields are.
+
+### The carried section
+
+A model read from a file carries values that the public model has no
+field for ("What a write keeps"). `to_json` prints them as the string
+`carried`, and `from_json` restores them, so a write of the loaded
+model keeps what a write of the read model keeps.
+
+- The section cannot be read or edited by hand.
+- It belongs to the version of the library that wrote it. Another
+  version may ignore it.
+- It belongs to the document's elements as written. Adding, removing,
+  moving or relabelling an element makes the load ignore the whole
+  section. Changing a value does not: the write then replaces what
+  that one owner carried and says so in a `CarriedValueReplaced` note.
+- A section that is ignored, for any of these reasons or because it is
+  damaged, gives one note of kind `NoteKind::CarriedSectionIgnored` in
+  `Loaded::notes`, and the model loads as one built in code would.
+- `carried: false` leaves the section out.
+
+### Leave the bytes out
+
+With `binary: false`, every byte value is `{"omitted": <length>}`, the
+carried section included. That document is for reading and comparing:
+`from_json` refuses it at the first omitted value.
+
+### The option sets
+
+`model.options` holds the option sets: one `{"key", "value"}` per
+integer, double or boolean entry, the value's `type` one of `int`,
+`f64` and `bool`, in stored order. It holds no dictionary entry; those
+are under `attributes`. `corpus/2017/box.skp` lists 14 entries.
+
+Both readers build the list by one rule, with no limit on a number's
+size. A stream file and its archive-container twin list the same entries
+with three differences. The order is each container's own. SketchUp's
+conversion adds `AreaUnit`, `VolumeUnit`, `AreaPrecision` and
+`VolumePrecision`. It also stores the engineering length format
+(`LengthFormat` 2) as decimal feet (`LengthFormat` 0, `LengthUnit` 1).
+A stream file the grammar does not read whole is the exception: it is
+scanned for entries, and its list holds dictionary entries as well,
+numbers of magnitude 1e6 or more left out.
+
+### The mesh JSON
+
+`Model::mesh_json` is a second, write-only text for renderers, in
+meters: per-run vertices, edges, faces as index rings with per-side
+material slots and UV transforms, plus a `scene` array of leaves (run
+index, row-major 4×4 world matrix and the inherited material slot) for
+world-space assembly in any language. It returns an error past the
+model's limits. Nothing loads it.
+
 ## The command-line tool
 
 ```sh
@@ -1759,7 +2011,8 @@ starts with a dash.
 | `skpwright convert [--to <release>] [--force] [--dry-run] [--unchecked] <dir> [<outdir>]` | every `.skp` file under `<dir>`, each at the same relative path under `<outdir>`, which defaults to `<dir>-<release>` beside `<dir>`; the rules follow the tables |
 | `skpwright model <file>` | human-readable summary: definitions, geometry, materials, layers, settings, diagnostics |
 | `skpwright id <file>` | version and model GUID; for an archive-container or unrecognized file the container; the release and whether it is read and written |
-| `skpwright json <file>` | the full model as JSON on stdout |
+| `skpwright json [--no-binary] [--no-carried] <file>` | the JSON document of the model on stdout ("The JSON document"). `--no-binary` prints each byte value as its length and `--no-carried` leaves the carried section out; a document printed with `--no-binary` does not load |
+| `skpwright build [--to <release>] [--force] <in.json> <out.skp>` | the file of a JSON document, as release 2027 unless `--to` names another. The options come before the two files. `--force` (`-f`) replaces `<out.skp>`. A document that does not load fails with the place in it, such as `/materials/0/color`, and nothing is written; the notes of the load and of the write go to stderr |
 | `skpwright mesh <file>` | concrete meshes + the composed scene as JSON on stdout |
 | `skpwright validate <file>` | what SketchUp refuses or changes in the model: one line per finding, tab-separated (the kind, what holds it, `stream=<effect>`, `archive=<effect>`, the message), then `<n> findings` |
 | `skpwright verify [--records] <file>` | hold a file of either container to everything known of its format; `--records` prints every record |
@@ -1816,11 +2069,57 @@ The tool has no command for the in-place edits `Document` offers (move
 a vertex, hide an edge, recolor a material); a program uses the library
 for those.
 
+## The API in C, JavaScript and Python
+
+The C library and the two packages have every call of the stable Rust
+API. Their functions, declarations and comments are generated from one
+table of that API, [`api/surface.json`](../api/surface.json), so a call
+has the same arguments in each. A value crosses as follows:
+
+| Rust | C | JavaScript | Python |
+|---|---|---|---|
+| number, `bool` | the C type | `number`, `boolean` | `int`, `float`, `bool` |
+| `u64`, `i64` | the C type | `bigint` out; `bigint` or `number` in | `int` |
+| string | `const char *` in; `char *` out, freed with `skpwright_string_free` | `string` | `str` |
+| bytes | pointer and length in; out freed with `skpwright_buffer_free` | `Uint8Array` | `bytes` |
+| `[f64; 3]`, `Transform` | doubles in a row | array | tuple |
+| handle | a struct per kind | its text | its text |
+| `Entities`, `EntityId`, `OwnerId` | their text | their text | their text |
+| enum without a payload | a C enum with fixed numbers | the name in snake case | the name in snake case |
+| `Release` | its name, `"2017"` | its name | its name |
+| struct, enum with a payload, view such as `Loop` | JSON text | object | `dict` |
+| `Option<T>` | `NULL`, or a flag `out_present` | `undefined` | `None` |
+| list of numbers, handles or strings | pointer and count; out freed with `skpwright_list_free` | array | `list` |
+| tuple | several `out` parameters | array | tuple |
+| enumeration such as `faces(within)` | a list of handles | array of entity objects | list of entity objects |
+| `walk(limit)` | JSON text of `{visits, truncated}` | the object | the `dict` |
+| `uv_map(..).apply(point)` | `uv_at` | `uvAt` | `uv_at` |
+| function or constant of a value type | `skpwright_<type>_<function>` | member of an object named as the type | function of a submodule named as the type |
+| `WriteOptions`, `ReadOptions`, `JsonOptions` | JSON text, or `NULL` | object | `dict` |
+| path | `const char *` | not offered | `str` or `os.PathLike` |
+
+The JSON text, the objects and the dicts all have the shape the value
+has in the JSON document.
+
+These parts of the Rust API are left out:
+
+- `Document`, `repack` and `repack_with`, the byte level.
+- `UvMap`, with `Model::uv_map` and `Model::uv_map_sized`: `uv_at`
+  applies the map, and takes the size as an optional argument.
+- The getters of `ReadOptions` for its two limits: the options are a
+  plain value with the keys `work` and `memory`.
+- `Model::read` and `Model::write` in JavaScript, which has no paths.
+- The `unstable` module.
+
+Each package also keeps the calls it had before, unchanged.
+
 ## The C ABI
 
 `skpwright-capi` builds `libskpwright` as both a static and a dynamic
 library with the header
-[`crates/skpwright-capi/include/skpwright.h`](../crates/skpwright-capi/include/skpwright.h):
+[`crates/skpwright-capi/include/skpwright.h`](../crates/skpwright-capi/include/skpwright.h).
+The functions of the first versions read a file and write it for
+another release:
 
 ```c
 #include <stdio.h>
@@ -1832,7 +2131,7 @@ if (!m) {
     return 1;
 }
 const char *from = skpwright_source(m);               /* "2017"; NULL if it names no release */
-const char *json = skpwright_model_json(m);           /* owned by m */
+const char *json = skpwright_model_json(m);           /* the JSON document; owned by m */
 const char *mesh = skpwright_mesh_json(m);            /* meshes + composed scene */
 
 skpwright_write_target(m, "copy-2021.skp", "2021");   /* any release, by name; 0 on success */
@@ -1853,7 +2152,7 @@ skpwright_free(m);
 |---|---|
 | `skpwright_open(path)`, `skpwright_parse(data, len)` | a handle to the parsed model, or `NULL` |
 | `skpwright_source(m)` | the release the file names itself as, `"3"` … `"8"` or `"2013"` … `"2027"`; `NULL` when it names none |
-| `skpwright_model_json(m)`, `skpwright_mesh_json(m)` | the JSON surfaces below |
+| `skpwright_model_json(m)`, `skpwright_mesh_json(m)` | the JSON document and the mesh JSON ("The JSON document") |
 | `skpwright_write_target(m, path, target)` | a file for the release `target` names: `"3"` … `"8"`, `"2013"` … `"2027"`, and no other name |
 | `skpwright_write_release(m, path, release)` | the same, with the release as a number: `3` … `8` or `2013` … `2027` |
 | `skpwright_write_buffer(m, target, &out, &len)` | the same bytes in memory; free them with `skpwright_buffer_free(out, len)` |
@@ -1881,9 +2180,9 @@ is an answer (`skpwright_source` for a file that names no release,
 `skpwright_last_notes` before any write) is not a failure and leaves
 the message alone.
 
-The JSON strings are owned by the handle and valid until
-`skpwright_free`. The notes are valid until the next successful write
-through the handle. The error message is valid until the thread's next
+The JSON strings are owned by the handle. Each is valid until the next
+call that changes the model or frees it. The notes are valid until the
+next successful write through the handle. The error message is valid until the thread's next
 call into the library. `skpwright_source` and `skpwright_version`
 return static strings. A buffer from `skpwright_write_buffer` belongs
 to the caller and outlives the handle.
@@ -1926,61 +2225,111 @@ A Windows archive holds `skpwright.lib` (the static library),
 name the one to link, and put `skpwright.dll` beside a program linked
 to it, or on `PATH`.
 
+### Read, build and change a model
+
+`skpwright.h` includes `skpwright_api.h`, which is generated from the
+Rust API. Every stable call that reads, builds or changes a model has a
+function there: `skpwright_model_<method>` for a method of `Model`,
+`skpwright_<kind>_<method>` for a method of an entity, taking the model
+and the entity's handle, and `skpwright_<type>_<function>` for the
+functions of a value type. The comment on each is the first paragraph
+of the Rust documentation.
+
+```c
+#include <stdio.h>
+#include "skpwright.h"
+
+int main(void) {
+    skpwright_model *m = NULL;
+    if (skpwright_model_read("house.skp", &m) != 0) {
+        fprintf(stderr, "%d: %s\n", skpwright_last_error_kind(), skpwright_last_error());
+        return 1;
+    }
+
+    skpwright_layer_id_t *layers = NULL;
+    size_t count = 0;
+    skpwright_model_layers(m, &layers, &count);
+    for (size_t i = 0; i < count; i++) {
+        char *name = NULL;
+        skpwright_layer_name(m, layers[i], &name);
+        puts(name);
+        skpwright_string_free(name);
+    }
+    skpwright_list_free(layers);
+
+    skpwright_material_id_t red;
+    skpwright_model_add_material(m, "Red", "{\"r\":200,\"g\":30,\"b\":30,\"a\":255}", &red);
+
+    const double square[] = {0, 0, 0,  40, 0, 0,  40, 40, 0,  0, 40, 0};
+    skpwright_face_id_t face;
+    skpwright_model_add_face(m, "root", square, 4, NULL, NULL, 0, &face);
+    skpwright_face_set_front_material(m, face, &red);
+
+    char *notes = NULL;
+    if (skpwright_model_write(m, "house-2017.skp", "{\"release\":\"2017\"}", &notes) != 0) {
+        fprintf(stderr, "%s\n", skpwright_last_error());
+    }
+    skpwright_string_free(notes);
+    skpwright_free(m);
+    return 0;
+}
+```
+
+These functions share one set of rules, which the head of the header
+also states:
+
+- **Results.** A function returns 0, or 100 plus the number of a
+  `skpwright_error_kind_t`. `skpwright_last_error()` has the message and
+  `skpwright_last_error_kind()` the number. What a call gives goes
+  through its last parameters, named `out`. They are set to zero or
+  `NULL` before anything else, so after a failure there is nothing to
+  free. Pass `NULL` for an `out` that is not wanted.
+- **Handles.** A handle is a struct of numbers passed by value:
+  `{n}`, or `{within, n}` for a kind that lives in an entity list,
+  where `within` is the definition's number or `SKPWRIGHT_ROOT`. A call
+  on a handle whose entity is gone fails with
+  `SKPWRIGHT_ERROR_KIND_NO_SUCH_ENTITY`. `skpwright_id_format` and
+  `skpwright_id_parse` turn a handle into its text (`"edge:4/3"`,
+  `"material:7"`) and back.
+- **Containers and owners** are text: `"root"` or `"definition:4"` for
+  an entity list, `"model"`, `"scene_rendering:3"` or a handle's text
+  for an owner of attributes.
+- **Memory.** Free a string with `skpwright_string_free`, bytes with
+  `skpwright_buffer_free`, and a list with `skpwright_list_free`, which
+  frees the strings of a list of strings too. A string passed in stays
+  the caller's.
+- **Structured values** such as a color, a camera or a list of
+  dictionaries are JSON text in the shape they have in the JSON
+  document. An argument holds every key of its type, and an unknown
+  key is refused. Options are the same text with each key optional, or
+  `NULL` for the defaults: `{"release":"2017","unchecked":true}` for a write,
+  `{"work":"1000000","memory":"268435456"}` for a read. A release is
+  its name, `"8"` or `"2017"`.
+- **Optional values.** `NULL` stands for an absent pointer. A value
+  that is no pointer comes back with a flag beside it, `out_present`.
+- **Coordinates** are doubles in a row, three to a point, with the
+  number of points beside them. The holes of a face are all their
+  points in one array, with an array of the length of each. A transform
+  is 13 doubles and a matrix 16, row by row.
+- **Enums** are C enums named `skpwright_<name>_t`.
+
+`skpwright_model_from_json` gives the model, the notes of the load as
+JSON text and the labels as a JSON object of label to handle text.
+`skpwright_model_to_json_with` takes `{"binary":false}` and
+`{"carried":false}`. `skpwright_model_to_bytes` and
+`skpwright_model_write` take the write options and give typed notes as
+JSON text; without `"env"` they use the clock and a fresh seed, and
+`{"env":{"unix_time":0,"seed":"0"}}` makes the bytes repeatable.
+`skpwright_model_write` replaces a file that exists.
+
+The functions of the first table keep their own conventions: they
+return a pointer or 0 to 3, and the strings they return belong to the
+handle.
+
 All decoding and encoding lives in the Rust core; the C layer is a
-binding only. The JSON accessors are the portable surface for reading;
-typed accessors are added as consumers need them. The C ABI does not
-expose `verify` and `repack`, a byte-for-byte copy, `Document`'s
-in-place edits, file identification without parsing, or the thumbnail.
-
-### The JSON surfaces
-
-`skpwright_model_json` / `Model::to_json` emit the document: version,
-GUID, definitions (name, guid, timestamp, behavior), instances
-(persistent id, definition, translation, group flag), geometry-run
-topology, materials (with texture metadata), layers, scenes (name,
-description, saved-property bits, camera, rendering, style name,
-shadows, axes, hidden-entity, active-section-plane and hidden-layer
-index lists, in-animation flag), guides, attributes, images, the
-document's `camera`, `rendering`, `shadows`, `units`, `axes`,
-`text_defaults`, `dimension_defaults`, `anti_aliased_textures`,
-`animation`, and `geo_located`, `styles` (with their `active_style`
-index) and their watermarks, `watermarks` (the current view's), `fonts`,
-`texts`, `dimensions`, `revision` (the archive container's model revision,
-`null` for any other model), and any desync diagnostics. `container` is
-`"stream"`, `"zip"` or `"unknown"`. A `features` object (every list of
-the post-2017 features, with image and archive entries reduced to their byte
-counts) is present only while the model uses a post-2017 feature, so the
-JSON of every earlier file is unchanged. A material's dictionaries read
-from an archive-container file appear in `dictionaries` under the owner
-`["material", i]`, and `styles[].description` is the description the
-style's document holds. A dictionary object has a `children` array,
-each element of the same shape, only when the dictionary holds nested
-dictionaries, so the JSON of a file without them is unchanged. A
-dictionary value is `[type, value]`, the type one of `nil`, `int`,
-`float`, `double`, `bool`, `text`, `array`, `time`, `bytes`, `vector`,
-`direction` and `transform` (13 numbers; the stream container only). A
-number that is infinite or not a number is `null`.
-
-The `attributes` array holds the option sets: one `[key, type, value]`
-per integer, double or boolean entry of the option sets, the type `int`,
-`f64` or `bool`, in stored order. It holds no dictionary entry; those
-are under `dictionaries`. `corpus/2017/box.skp` lists 14 entries.
-
-Both readers build the list by one rule, with no limit on a number's
-size. A stream file and its archive-container twin list the same entries
-with three differences. The order is each container's own. SketchUp's
-conversion adds `AreaUnit`, `VolumeUnit`, `AreaPrecision` and
-`VolumePrecision`. It also stores the engineering length format
-(`LengthFormat` 2) as decimal feet (`LengthFormat` 0, `LengthUnit` 1).
-A stream file the grammar does not read whole is the exception: it is
-scanned for entries, and its list holds dictionary entries as well,
-numbers of magnitude 1e6 or more left out.
-
-`skpwright_mesh_json` / `Model::mesh_json` emit render-ready data: per-run
-vertices (meters), edges, faces as index rings with per-side material
-slots and UV transforms, plus a `scene` array of leaves — run index,
-row-major 4×4 world matrix, and the inherited material slot — for
-world-space assembly in any language.
+binding only. `Document`'s in-place edits, `repack`, a byte-for-byte
+copy and `UvMap` have no C function: `skpwright_model_uv_at` gives the
+texture coordinates of a point, for `uv_map` and `uv_map_sized` alike.
 
 ## JavaScript
 
@@ -1990,48 +2339,98 @@ library and does not install the command-line tool.
 
 ```js
 import { readFileSync, writeFileSync } from "node:fs";
-import { inspect, open, targets } from "skpwright";
+import { Model, open } from "skpwright";
 
-const bytes = readFileSync("chair.skp");
-inspect(bytes);        // { container: "archive", target: "2026", version: "{26.2.0}", revision: 17 }
-targets();             // ["3", …, "8", "2013", …, "2027"]
+const model = open(readFileSync("house.skp"));
+for (const layer of model.layers()) console.log(layer.id(), layer.name());
 
-const model = open(bytes);
-const { bytes: out, notes, target } = model.convert("2017");
-writeFileSync(`chair-${target}.skp`, out);
+const red = model.addMaterial("Red", { r: 200, g: 30, b: 30, a: 255 });
+const face = model.addFace("root", [[0, 0, 0], [40, 0, 0], [40, 40, 0], [0, 40, 0]], []);
+model.face(face).setFrontMaterial(red);
+
+const { bytes, notes } = model.toBytes({ release: "2017" });
+writeFileSync("house-2017.skp", bytes);
+
+const { model: again, labels } = Model.fromJson(model.toJson());
 model.free();
 ```
+
+The package has every call of the Rust API under the same name in
+camel case, and its declarations (`types/skpwright.d.ts`) are generated
+from the Rust API with the first paragraph of each call's
+documentation.
+
+- **The model.** `new Model()` is `Model::new`, `open(bytes)` and
+  `Model.parse(bytes)` read a file, and `Model.fromJson(text)` loads a
+  JSON document. Each takes `ReadOptions` as an optional last argument.
+- **Entities.** Each kind has a class named as the kind: `Material`,
+  `Layer`, `Face`. `model.material(id)` returns one, or `undefined`,
+  and `model.materials()` returns them all. An entity object has the
+  getters and the setters of that kind as methods, and `id()`. A method
+  of an object whose entity was removed throws with kind
+  `no_such_entity`.
+- **Handles** are their text: `"material:7"`, `"edge:root/12"`,
+  `"face:4/3"`. An entity list is `"root"` or `"definition:4"`.
+- **Values.** A struct is a plain object in the shape of the JSON
+  document, with snake_case keys: `{ r, g, b, a }`,
+  `{ release: "2017", env: { unix_time: 0, seed: 0n } }`. An argument
+  holds every key of its type, the keys of the options apart, and an
+  unknown key throws. Bytes are a
+  `Uint8Array`. Inside an object a 64-bit integer comes back as a
+  decimal string and is taken as a string, a `bigint` or a whole
+  number; a number that is not finite comes back as its name. A point
+  is an array of three numbers.
+- **Value types.** The functions and constants of a value type are
+  members of an object named as the type: `Transform.translation(v)`,
+  `Release.latest()`, `WriteEnvironment.system()`. A constant is a
+  function, and a method of a value takes the value first:
+  `Release.name("2017")`.
+- **Errors.** A call that fails throws a `SkpwrightError`, an `Error`
+  with `kind`: `"invalid_input"`, `"no_such_entity"`, `"limit"` and the
+  other names of `ErrorKind` in snake case.
+
+| | |
+|---|---|
+| `model.toBytes(options?)` | `{ bytes, notes }`: the file and typed notes. `options` is `{ release, env, unchecked }`, each optional; the release defaults to 2027 |
+| `model.toJson()`, `model.toJsonBytes()` | the JSON document as a string, or as a `Uint8Array` of its UTF-8 text |
+| `model.toJsonWith({ binary, carried })` | the document with parts left out |
+| `Model.fromJson(text, options?)` | `{ model, notes, labels }`; `text` is a string or a `Uint8Array`, and `labels` maps each label of the document to the handle made for it |
+| `model.validate()` | the findings |
+| `model.uvAt(face, side, material, point, size?)` | the texture coordinates of a point on a face; it stands for `uv_map` and `uv_map_sized` |
+| `model.storedThumbnail()` | the Rust `thumbnail`: the stored thumbnail alone |
+| `model.free()` | release the model's memory now. Every later call on it and on its entity objects throws with kind `invalid_input`. Without it the memory is released when the garbage collector finalizes the object |
+
+A JavaScript string holds about 512 million characters. A larger
+document needs `toJsonBytes` and a `Uint8Array` given to `fromJson`.
+
+Without `env`, `toBytes` takes the save time from the host's clock and
+the seed from `crypto.getRandomValues`. The package has no call that
+takes a path: `Model.read` and `Model.write` are left out. `Document`,
+`repack` and `UvMap` are not in the package.
+
+The calls the package had before are unchanged:
 
 | | |
 |---|---|
 | `version()` | the package version |
 | `targets()` | the name of every release a file can be written for, oldest first |
 | `inspect(bytes)` | a `FileInfo`, without building a model |
-| `open(bytes)` | a `Model` |
-| `model.info` | the `FileInfo` of the file it was read from |
+| `model.info` | the `FileInfo` of the file it was read from, with `null` in each place for a model that was not read from a file |
 | `model.defaultTarget()` | `"2027"`, the default target, whatever the file |
-| `model.convert(target, env?)` | `{ bytes, notes, target }`: the file for that release, what it could not hold, and the target's name |
-| `model.toJson()`, `model.meshJson()` | the JSON surfaces of the C ABI section, as strings |
+| `model.convert(target, env?)` | `{ bytes, notes, target }`: the file for that release, what it could not hold as strings, and the target's name |
+| `model.meshJson()` | the mesh JSON, as a string |
 | `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `undefined` when it has neither |
-| `model.free()` | release the model's memory now; without it the memory is released when the garbage collector finalizes the object, at a time it chooses |
 
 A `FileInfo` is `{ container, target, version, revision }`. `container`
-is `"stream"` or `"archive"` (the JSON surface calls the second
-`"zip"`). `target` is the release the file names itself as, or `null`.
-`revision` is the model revision of an archive-container file and `null`
-for a stream file. `FileInfo` and the result of `convert` are plain
-objects and pass through `postMessage`.
+is `"stream"` or `"archive"`. `target` is the release the file names
+itself as, or `null`. `revision` is the model revision of an
+archive-container file and `null` for a stream file. `FileInfo` and the
+result of `convert` are plain objects and pass through `postMessage`.
 
-A target name is one of `targets()`; `"13"` to `"27"` also name 2013 to
-2027. `convert` takes an optional `{ unixTime, seed }`: the save time
-in whole seconds, which must fit an unsigned 32-bit integer, and a
-`bigint` seed. With both given, the same model and target write the
-same bytes. Without them the save time is the current time and the
-seed comes from `crypto.getRandomValues`.
-
-Every failure throws an `Error`. An unknown target name gives
-`unknown target "<name>"`; bytes that are not a SketchUp file give
-`not a SketchUp file`; any other message is the library's.
+A target name is one of `targets()`. `convert` takes an optional
+`{ unixTime, seed }`: the save time in whole seconds, which must fit an
+unsigned 32-bit integer, and a `bigint` seed. With both given, the same
+model and target write the same bytes.
 
 The package has three builds with one interface:
 
@@ -2051,7 +2450,8 @@ The package has three builds with one interface:
 
 The package declares its entry points through `exports` only, so
 TypeScript needs `moduleResolution` set to `node16`, `nodenext` or
-`bundler`.
+`bundler`. `skpwright/skpwright.schema.json` is the schema of the JSON
+document.
 
 ## Python
 
@@ -2062,29 +2462,85 @@ tool.
 
 ```python
 import skpwright
+from skpwright import Model
 
-skpwright.inspect("chair.skp")
-# FileInfo(container='archive', target='2026', version='{26.2.0}', revision=17)
+model = skpwright.open("house.skp")
+for layer in model.layers():
+    print(layer.id(), layer.name())
 
-notes = skpwright.convert("chair.skp", "chair-2017.skp", "2017")
+red = model.add_material("Red", {"r": 200, "g": 30, "b": 30, "a": 255})
+face = model.add_face("root", [(0, 0, 0), (40, 0, 0), (40, 40, 0), (0, 40, 0)], [])
+model.face(face).set_front_material(red)
 
-model = skpwright.open("chair.skp")
-data, notes = model.convert("2024")          # bytes, list[str]
-model.save("chair-8.skp", "8", force=True)   # the notes
+notes = model.write("house-2024.skp", {"release": "2024"})
+
+loaded = Model.from_json(model.to_json())
+again, labels = loaded["model"], loaded["labels"]
 ```
+
+The package has every call of the Rust API under the same name, and
+its stubs (`__init__.pyi`, with `py.typed`) are generated from the Rust
+API with the first paragraph of each call's documentation.
+
+- **The model.** `Model()` is `Model::new`. `skpwright.open(source)`
+  reads a file from a path or from `bytes`, `Model.read(path)` and
+  `Model.parse(data)` do one each, and `Model.from_json(text)` loads a
+  JSON document. Each takes read options as an optional last argument.
+- **Entities.** Each kind has a class named as the kind: `Material`,
+  `Layer`, `Face`. `model.material(id)` returns one, or `None`, and
+  `model.materials()` returns them all. An entity object has the
+  getters and the setters of that kind as methods, and `id()`. Two
+  objects for one entity of one model are equal and hash alike. A
+  method of an object whose entity was removed raises with kind
+  `no_such_entity`.
+- **Handles** are their text: `"material:7"`, `"edge:root/12"`,
+  `"face:4/3"`. An entity list is `"root"` or `"definition:4"`.
+- **Values.** A struct is a `dict` in the shape of the JSON document,
+  typed as a `TypedDict`: `{"r": 200, "g": 30, "b": 30, "a": 255}`,
+  `{"release": "2017", "env": {"unix_time": 0, "seed": 0}}`. An
+  argument holds every key of its type, the keys of the options apart,
+  and an unknown key raises. An enum
+  without a payload is its name in snake case. Bytes are `bytes`. A
+  point is a tuple of three floats, and a list or a tuple is taken for
+  one. A 64-bit integer inside a `dict` comes back as a decimal string
+  and is taken as a string or an `int`.
+- **Value types.** The functions and constants of a value type are in
+  a submodule named as the type in snake case:
+  `skpwright.transform.translation(v)`, `skpwright.release.latest()`,
+  `skpwright.write_env.system()`. A constant is a function, and a
+  method of a value takes the value first.
+- **Errors.** A call that fails raises `skpwright.Error`, whose `kind`
+  is `"invalid_input"`, `"no_such_entity"`, `"limit"` or another name
+  of `ErrorKind` in snake case.
+
+| | |
+|---|---|
+| `model.to_bytes(options=None)` | `{"bytes", "notes"}`: the file and typed notes. `options` is `{"release", "env", "unchecked"}`, each optional; the release defaults to 2027 |
+| `model.write(path, options=None)` | write the file, replacing one that exists, and return the typed notes |
+| `model.to_json()`, `model.to_json_bytes()` | the JSON document as a `str`, or as `bytes` of its UTF-8 text |
+| `model.to_json_with({"binary", "carried"})` | the document with parts left out |
+| `Model.from_json(text, options=None)` | `{"model", "notes", "labels"}`; `text` is a `str` or `bytes`, and `labels` maps each label of the document to the handle made for it |
+| `model.validate()` | the findings |
+| `model.uv_at(face, side, material, point, size=None)` | the texture coordinates of a point on a face; it stands for `uv_map` and `uv_map_sized` |
+| `model.stored_thumbnail()` | the Rust `thumbnail`: the stored thumbnail alone |
+
+An `env` needs both `unix_time` and `seed`. Without `env`, a write
+takes the save time from the clock and a fresh seed. `Document`,
+`repack` and `UvMap` are not in the package.
+
+The calls the package had before are unchanged:
 
 | | |
 |---|---|
 | `skpwright.__version__` | the package version |
 | `skpwright.TARGETS` | the name of every release a file can be written for, oldest first |
 | `skpwright.inspect(source)` | a `FileInfo`, without building a model |
-| `skpwright.open(source)` | a `Model` |
-| `skpwright.convert(source, dest, to, *, force=False)` | read `source`, write it to `dest` for the release `to`, return the notes |
-| `model.info` | the `FileInfo` of the file it was read from |
+| `skpwright.convert(source, dest, to, *, force=False)` | read `source`, write it to `dest` for the release `to`, return the notes as strings |
+| `model.info` | the `FileInfo` of the file it was read from, with `None` in each place for a model that was not read from a file |
 | `model.default_target()` | `"2027"`, the default target, whatever the file |
-| `model.convert(to)` | `(bytes, notes)` |
-| `model.save(path, to, *, force=False)` | write the file, return the notes |
-| `model.to_json()`, `model.mesh_json()` | the JSON surfaces of the C ABI section, as strings |
+| `model.convert(to)` | `(bytes, notes)`, the notes as strings |
+| `model.save(path, to, *, force=False)` | write the file, return the notes as strings |
+| `model.mesh_json()` | the mesh JSON, as a string |
 | `model.thumbnail()` | the file's thumbnail, or its preview image when it has none, as stored; `None` when it has neither |
 
 `source` is a path (`str` or `os.PathLike`) or the file's content as
@@ -2093,6 +2549,8 @@ model.save("chair-8.skp", "8", force=True)   # the notes
 `container` (`"stream"` or `"archive"`), `target`, `version` and
 `revision`, with the meanings of the JavaScript section.
 
+These calls keep their exceptions:
+
 | exception | raised when |
 |---|---|
 | `ValueError` | `to` names no release; checked before anything is read or written |
@@ -2100,9 +2558,10 @@ model.save("chair-8.skp", "8", force=True)   # the notes
 | `OSError` and its subclasses | a file cannot be read or written |
 | `skpwright.Error` | the bytes are not a SketchUp file, or the library fails |
 
-A `Model` does not change after it is read and can be used from
-several threads. Reading, converting and saving release the global
-interpreter lock.
+A `Model` can be used from several threads. Calls that read it may
+overlap. A call that changes it while another call on it runs raises
+`RuntimeError`. Reading, loading, converting and writing release the
+global interpreter lock.
 
 ## Guarantees and limits
 

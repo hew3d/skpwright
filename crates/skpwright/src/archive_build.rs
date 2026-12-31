@@ -5589,31 +5589,8 @@ fn build_document(
     );
 
     // ---- defaults for texts and dimensions
-    let td = model
-        .text_defaults
-        .clone()
-        .unwrap_or(crate::settings::TextDefaults {
-            font: None,
-            screen_font: None,
-            arrow: 3,
-            leader_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
-            screen_text_color: [0x3F, 0x3F, 0x3F, 0xFF],
-            leader: 2,
-        });
-    let dd = model
-        .dimension_defaults
-        .clone()
-        .unwrap_or(crate::settings::DimensionDefaults {
-            font: None,
-            aligned: false,
-            arrow: 1,
-            text_position: 3,
-            color: [0x3F, 0x3F, 0x3F, 0xFF],
-            highlight_non_associated: false,
-            radius_prefix: true,
-            hide_foreshortened: false,
-            hide_small: false,
-        });
+    let td = model.text_defaults.clone().unwrap_or_default();
+    let dd = model.dimension_defaults.clone().unwrap_or_default();
     let text_defaults = Record::kids(
         0x01FE,
         vec![Record::kids(

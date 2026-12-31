@@ -2,6 +2,7 @@
 # Publish the three workspace crates to crates.io in dependency order: the
 # core crate first, then the two that depend on it (skpwright-capi and
 # skpwright-cli depend on nothing else of the workspace; Cargo.toml says so).
+# skpwright-apigen is not published (publish = false).
 # Built from the checkout of the tag. A version crates.io already has is a
 # notice and the next crate goes on.
 #

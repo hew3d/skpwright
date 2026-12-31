@@ -215,46 +215,16 @@ pub fn shown_name(name: &str) -> String {
     }
 }
 
-/// The sixteen bytes of a GUID in the order SketchUp prints them: the getter
-/// gives the stored ones, and the first three groups are little-endian. `None`
-/// for a text that is not 32 hex digits.
-fn printed_bytes(stored: &str) -> Option<u128> {
-    if stored.len() != 32
-        || !stored
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return None;
-    }
-    let mut bytes = u128::from_str_radix(stored, 16).ok()?.to_be_bytes();
-    bytes[..4].reverse();
-    bytes[4..6].reverse();
-    bytes[6..8].reverse();
-    Some(u128::from_be_bytes(bytes))
-}
-
 /// A model's or a definition's GUID as a dump writes it. A text that is no
 /// GUID is left as it is, and so differs from any dump's.
 pub fn dashed_guid(stored: &str) -> String {
-    let Some(n) = printed_bytes(stored) else {
-        return stored.into();
-    };
-    let h = format!("{n:032x}");
-    let (a, b, c, d, e) = (&h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]);
-    format!("{a}-{b}-{c}-{d}-{e}")
+    skpwright::dashed_guid(stored).unwrap_or_else(|| stored.into())
 }
 
-/// A group's or an instance's GUID as a dump writes it: the same number in
-/// base 64, 22 digits.
+/// A group's or an instance's GUID as a dump writes it, or the text itself
+/// where it is no GUID.
 pub fn short_guid(stored: &str) -> String {
-    const DIGITS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
-    let Some(n) = printed_bytes(stored) else {
-        return stored.into();
-    };
-    (0..22)
-        .rev()
-        .map(|i| char::from(DIGITS[(n >> (6 * i)) as usize & 63]))
-        .collect()
+    skpwright::short_guid(stored).unwrap_or_else(|| stored.into())
 }
 
 /// A transform's sixteen numbers in the dump's order: by columns.
@@ -659,24 +629,14 @@ impl<'a> Check<'a> {
         self.leftovers("layer", &names("layers"), &skp, &self.layers.pairs.clone());
     }
 
-    /// The materials of the faces inside image definitions. SketchUp leaves
-    /// them out of the model's list, so they pair with nothing and a face
-    /// refers to one by its name.
+    /// The materials of the images. SketchUp leaves them out of the model's
+    /// list, so they pair with nothing and a face refers to one by its name.
     fn image_materials(&self) -> Vec<MaterialId> {
         let model = self.model;
-        let mut out = Vec::new();
-        for id in model.definitions() {
-            if model.definition(id).unwrap().kind() != DefinitionKind::Image {
-                continue;
-            }
-            for face in model.faces(Entities::Definition(id)) {
-                let face = model.face(face).unwrap();
-                for m in [face.front_material(), face.back_material()] {
-                    out.extend(m.filter(|m| !out.contains(m)));
-                }
-            }
-        }
-        out
+        model
+            .materials()
+            .filter(|&id| model.material(id).unwrap().is_image_material())
+            .collect()
     }
 
     fn leftovers<I: Copy + PartialEq>(

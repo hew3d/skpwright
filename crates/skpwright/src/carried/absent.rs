@@ -11,6 +11,7 @@ use super::constants::definition_print;
 use super::Print;
 use crate::builds::{Row, CHILD_MARKER};
 use crate::model::RawModel;
+use crate::pack::{pack_arc, pack_enum, pack_struct};
 use crate::{Dimension, RadialDimension};
 
 /// An entity container `0x1388` of a 2021+ file.
@@ -149,3 +150,10 @@ impl Absent {
             || (!self.containers.is_empty() && public.has(CHILD_MARKER))
     }
 }
+pack_enum!(EntityContainer { 0 = Model, 1 = Definition(at), 2 = Result(at) });
+pack_struct!(Absent {
+    containers,
+    previews,
+    fonts
+});
+pack_arc!(Absent);

@@ -75,7 +75,7 @@ pub(crate) fn newell(ring: &[[f64; 3]]) -> [f64; 3] {
 }
 
 /// The unit normal about which a loop runs counter-clockwise.
-fn unit_normal(ring: &[[f64; 3]]) -> Result<[f64; 3], Error> {
+pub(crate) fn unit_normal(ring: &[[f64; 3]]) -> Result<[f64; 3], Error> {
     let n = newell(ring);
     let length = dot(n, n).sqrt();
     if length > NO_AREA && length.is_finite() {

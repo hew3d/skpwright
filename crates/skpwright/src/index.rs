@@ -18,7 +18,7 @@
     )
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::OnceLock;
 
@@ -166,6 +166,8 @@ struct Index {
     styles: OnceLock<HashMap<String, usize>>,
     folders: OnceLock<Folders>,
     placements: OnceLock<HashMap<usize, Vec<(usize, usize)>>>,
+    /// The materials on faces of image definitions, by position.
+    image_paint: OnceLock<HashSet<usize>>,
 }
 
 /// The first value of each key.
@@ -239,6 +241,7 @@ impl Held {
         self.index.by_pid = OnceLock::new();
         self.index.named = OnceLock::new();
         self.index.placements = OnceLock::new();
+        self.index.image_paint = OnceLock::new();
         if let Some(cell) = self.index.keyed.get_mut(Keyed::InstanceHatch as usize) {
             *cell = OnceLock::new();
         }
@@ -276,12 +279,14 @@ impl Held {
     /// `features`. `run` is the position of the entry's run, none for an
     /// entry of a list of the model's.
     ///
-    /// Three lookups hold more of an entry and are dropped: the placements
+    /// Four lookups hold more of an entry and are dropped: the placements
     /// of each definition, the entry a shared id names, which goes by the
-    /// order the definitions are written in, and the paint of the run.
+    /// order the definitions are written in, the paint of the run and the
+    /// materials of the images.
     pub(crate) fn changing_fields(&mut self, run: Option<usize>) -> &mut RawModel {
         self.index.placements = OnceLock::new();
         self.index.named = OnceLock::new();
+        self.index.image_paint = OnceLock::new();
         let runs = self.index.runs.get_mut();
         if let Some(held) = runs.zip(run).and_then(|(runs, at)| runs.get_mut(at)) {
             held.painted = OnceLock::new();
@@ -363,6 +368,12 @@ impl Held {
         *index
             .painted
             .get_or_init(|| held.mesh.faces.iter().find_map(|f| f.front_material))
+    }
+
+    /// The positions of the materials on faces of image definitions, as
+    /// `build` finds them; the model's tables tell which run is whose.
+    pub(crate) fn image_paint(&self, build: impl FnOnce() -> HashSet<usize>) -> &HashSet<usize> {
+        self.index.image_paint.get_or_init(build)
     }
 
     /// The position in `materials` that the first link of a slot gives.
@@ -819,6 +830,18 @@ mod tests {
             held.set_front_material(material).unwrap();
             held.set_layer(layer).unwrap();
         }),
+        ("the paint of an image's face", |m| {
+            let d = m
+                .definitions()
+                .find(|&d| m.definition(d).unwrap().kind() == DefinitionKind::Image)
+                .unwrap();
+            let id = m.faces(Entities::Definition(d)).next().unwrap();
+            let (material, _) = paint(m);
+            m.face_mut(id)
+                .unwrap()
+                .set_front_material(material)
+                .unwrap();
+        }),
         ("a face turned over", |m| {
             let id = m.faces(inner(m)).next().unwrap();
             m.face_mut(id).unwrap().reverse().unwrap();
@@ -961,7 +984,7 @@ mod tests {
             let (text, d) = (last!(m, texts), definitions(m)[1]);
             let step = m.instances(inner(m)).next().unwrap();
             let edge = m.add_edge(Entities::Definition(d), [0.0; 3], [1.0; 3]);
-            m.raw.build_all();
+            build(m);
             let anchor = Anchor::EdgeMidpoint {
                 entity: edge.unwrap().into(),
                 path: vec![step],
@@ -1006,6 +1029,24 @@ mod tests {
             let id = m.materials().next().unwrap();
             m.remove_material(id).unwrap();
         }),
+        ("an image's material removed", |m| {
+            let id = m
+                .materials()
+                .find(|&id| m.material(id).unwrap().is_image_material())
+                .unwrap();
+            m.remove_material(id).unwrap();
+        }),
+        ("an image removed", |m| {
+            let id = m.images(inner(m)).next().unwrap();
+            m.remove_image(id).unwrap();
+        }),
+        ("an image's definition removed", |m| {
+            let d = m
+                .definitions()
+                .find(|&d| m.definition(d).unwrap().kind() == DefinitionKind::Image)
+                .unwrap();
+            m.remove_definition(d).unwrap();
+        }),
         ("a layer removed", |m| {
             let id = m.layers().nth(1).unwrap();
             m.remove_layer(id).unwrap();
@@ -1028,6 +1069,22 @@ mod tests {
         }),
     ];
 
+    /// Build every lookup of a model, the materials of the images among
+    /// them: only the model can tell which run is whose.
+    fn build(m: &Model) {
+        m.raw.build_all();
+        m.raw.image_paint(|| m.image_paint());
+    }
+
+    /// Every lookup that was kept is the one built anew.
+    fn kept(m: &Model, what: &str) {
+        m.raw.check_kept(what);
+        if let Some(held) = m.raw.index.image_paint.get() {
+            let anew = Model::from_raw(m.raw.raw.clone()).image_paint();
+            assert!(*held == anew, "{what}: image_paint");
+        }
+    }
+
     /// After each step on a model with every lookup built, those that were
     /// kept are what the changed model gives; and again with the steps one
     /// after another on one model.
@@ -1037,9 +1094,9 @@ mod tests {
         for (what, step) in steps {
             let mut one = whole.clone();
             for m in [&mut one, &mut all] {
-                m.raw.build_all();
+                build(m);
                 step(m);
-                m.raw.check_kept(what);
+                kept(m, what);
             }
         }
     }
@@ -1066,9 +1123,9 @@ mod tests {
         raw.instances.iter_mut().for_each(|x| x.pid = 0);
         for (what, step) in &ADDED[ADDED.len() - 3..] {
             let mut m = Model::from_raw(raw.clone());
-            m.raw.build_all();
+            build(&m);
             step(&mut m);
-            m.raw.check_kept(what);
+            kept(&m, what);
         }
         let mut m = model();
         m.raw.build_all();

@@ -492,7 +492,7 @@ reads them back to an equal `Features`, for every file of `corpus/2027`
   record. A file written with only those reads back with no feature in
   use. Every other row writes none of the five. The reader returns empty `Features` for every
   stream-container file and for every 2026 file that uses none, and the
-  JSON of such a model has no `features` key.
+  JSON document of such a model has none of the features' keys.
 - **References are indices, checked first.** Every reference in
   `Features` is an index into a list of the model (a hatch pattern, a
   material, a layer, a page, a definition, an environment, a folder) and
@@ -561,8 +561,9 @@ reads them back to an equal `Features`, for every file of `corpus/2027`
 
 A file holds values the public model has no field for. A model read
 from a file carries them in a hidden field, `RawModel::carried`,
-which is in no JSON, comparison or C structure, and which no stable
-call returns. One rule governs every
+which is in no comparison or C structure, and which no stable
+call returns; the JSON document holds it as its opaque `carried`
+section. One rule governs every
 value: the reader stores it beside the position and name of the thing
 that owns it and a fingerprint of that owner's fields, and the writer
 uses it only while an owner with the same name is at that position and

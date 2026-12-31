@@ -33,6 +33,7 @@ use crate::constants::{
     HATCH_COLOUR, STREAM, XML,
 };
 use crate::model::RawModel;
+use crate::pack::{pack_enum, pack_struct};
 use crate::remove::Removal;
 use crate::{Definition, Diagnostic, MatchPhoto, Material, Owner, Scene, Style};
 
@@ -1609,6 +1610,17 @@ impl Carried {
             .count()
     }
 }
+
+pack_enum!(TableId { 0 = Archive(row), 1 = Xml(row), 2 = Stream(row) });
+pack_enum!(ConstOwner {
+    0 = File, 1 = Scene(at), 2 = Definition(at), 3 = Material(at), 4 = Layer(at), 5 = Style(at),
+    6 = Camera(site), 7 = Entities { container, kind },
+});
+pack_struct!(ConstKey {
+    table,
+    owner,
+    ordinal
+});
 
 #[cfg(test)]
 mod tests {

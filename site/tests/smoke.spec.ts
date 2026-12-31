@@ -31,6 +31,13 @@ for (const route of routes) {
   });
 }
 
+test('the JSON schema is served', async ({ request }) => {
+  const response = await request.get('/skpwright.schema.json');
+  expect(response.status()).toBe(200);
+  const schema = await response.json();
+  expect(schema.$schema).toBe('https://json-schema.org/draft/2020-12/schema');
+});
+
 test('a missing page gets the 404 page', async ({ page }) => {
   const response = await page.goto('/no-such-page/');
   expect(response?.status()).toBe(404);

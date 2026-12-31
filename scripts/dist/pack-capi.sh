@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pack the C library built by build-capi.sh into
 # skpwright-c-<triple>-v<version>.tar.gz (.zip for Windows): include/, lib/,
-# skpwright.pc and LICENSE at the top level. On macOS, sign the shared library
+# skpwright.pc, skpwright.schema.json and LICENSE at the top level. On macOS, sign the shared library
 # (sign-macos.sh) before packing it.
 #
 #   scripts/dist/pack-capi.sh [<triple>]
@@ -33,12 +33,13 @@ libs="$(cat "$dir/skpwright.native-static-libs")"
 
 make_stage
 mkdir -p "$STAGE/include" "$STAGE/lib"
-cp "$ROOT/crates/skpwright-capi/include/skpwright.h" "$STAGE/include/"
+cp "$ROOT/crates/skpwright-capi/include/"*.h "$STAGE/include/"
 for library in $libraries; do
     [ -f "$dir/$library" ] || die "no $dir/$library; run build-capi.sh $TRIPLE first"
     cp "$dir/$library" "$STAGE/lib/"
 done
 cp "$ROOT/LICENSE" "$STAGE/LICENSE"
+cp "$ROOT/api/skpwright.schema.json" "$STAGE/"
 
 # The comment lines of the template are about the template. The list is
 # escaped for use as a sed replacement.

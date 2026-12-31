@@ -26,6 +26,7 @@ site/dist
 site/dist-hew
 site/.astro
 site/src/wasm/pkg
+site/public/skpwright.schema.json
 site/test-results
 site/playwright-report
 .wrangler/

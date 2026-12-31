@@ -27,6 +27,7 @@ use super::{image_print, Kept, OwnerPrints, Print};
 use crate::builds::{Build, Held, Row};
 use crate::features::Procedure;
 use crate::model::RawModel;
+use crate::pack::pack_struct;
 use crate::settings::DimensionDefaults;
 use crate::{Owner, Style, Watermark};
 
@@ -558,6 +559,24 @@ impl FileValues {
         given.len()
     }
 }
+
+pack_struct!(StyleSet { items, fitting });
+pack_struct!(FileValues {
+    empty_containers,
+    meta_77,
+    meta_70,
+    jpeg_previews,
+    style_sets,
+    current_set,
+    option_sets_line,
+    dimension_word,
+    bare_procedures,
+    bare_styles,
+    bare_watermarks,
+    fitted_watermarks,
+    absent,
+    eight_bit,
+});
 
 #[cfg(test)]
 mod tests {

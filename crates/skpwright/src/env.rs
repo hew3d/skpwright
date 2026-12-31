@@ -31,6 +31,11 @@ impl WriteEnv {
             seed: system_seed(),
         }
     }
+
+    /// The save time and the seed.
+    pub(crate) fn parts(&self) -> (u32, u64) {
+        (self.unix_time, self.seed)
+    }
 }
 
 thread_local! {

@@ -26,6 +26,7 @@ COMMANDS
     model      Summarize what a file holds
     id         Identify a file from its header alone
     json       Print the whole model as JSON
+    build      Write a .skp file from a JSON document
     mesh       Print the meshes and the composed scene as JSON
     verify     Check a file record by record
     validate   List what SketchUp refuses or changes in a model
@@ -175,16 +176,49 @@ OPTIONS
 pub(crate) const JSON: &str = r#"skpwright json — print the whole model as JSON.
 
 USAGE
-    skpwright json <file.skp>
+    skpwright json [--no-binary] [--no-carried] <file.skp>
 
-One JSON object on stdout: definitions, instances, geometry runs,
-materials, layers, scenes, settings and diagnostics. docs/SDK.md lists
-the keys.
+One JSON object on stdout holding the whole model: values in inches at
+full precision, under a schema number. `skpwright build` writes a .skp
+file from it. docs/SDK.md describes the keys.
+
+Images and thumbnails are inside the document as base64 text. The
+"carried" section holds values of the file that no key shows, so that
+they survive the way back.
+
+EXAMPLES
+    skpwright json house.skp > house.json
+    skpwright json --no-binary --no-carried house.skp | less
+
+OPTIONS
+    --no-binary         Give each image and other byte value as its length
+                        alone. `skpwright build` refuses such a document.
+    --no-carried        Leave out the carried section.
+    -h, --help          Print this page
+"#;
+
+pub(crate) const BUILD: &str = r#"skpwright build — write a .skp file from a JSON document.
+
+USAGE
+    skpwright build [options] <in.json> <out.skp>
+
+Reads a document as `skpwright json` prints it, edited or written by hand,
+and writes the model it holds. The file is written as release 2027, the
+latest, unless --to names another release, as `convert` takes it.
+
+A document that does not load fails with the place in it, such as
+/materials/0/color, and nothing is written. Notes on stderr list what the
+load ignored and what the written file could not take from the model. The
+model is checked before it is written, as `skpwright validate` checks it.
 
 EXAMPLE
     skpwright json house.skp > house.json
+    skpwright build --to 2017 house.json house-edited.skp
 
 OPTIONS
+    --to <release>      The release to write: 3 to 8 or a year 2013
+                        to 2027. Default: 2027.
+    -f, --force         Replace <out.skp> if it exists.
     -h, --help          Print this page
 "#;
 

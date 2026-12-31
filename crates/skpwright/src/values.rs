@@ -45,6 +45,51 @@ impl Color {
 /// The color a new document gives its texts and dimensions.
 const TEXT_GREY: Color = Color::new(0x3F, 0x3F, 0x3F, 0xFF);
 
+/// The bytes of a GUID given as 32 hex digits, as the number SketchUp
+/// prints: the first three groups byte-swapped.
+fn printed_bytes(guid: &str) -> Option<u128> {
+    if guid.len() != 32 || !guid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let stored = u128::from_str_radix(guid, 16).ok()?.to_be_bytes();
+    let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = stored;
+    Some(u128::from_be_bytes([
+        d, c, b, a, f, e, h, g, i, j, k, l, m, n, o, p,
+    ]))
+}
+
+/// The dashed form of a GUID, which SketchUp shows for a model and for a
+/// definition: `8-4-4-4-12` lowercase hex digits, the first three groups
+/// byte-swapped. `guid` is 32 hex digits in either case, as the `guid`
+/// getters give it; `None` for any other text.
+pub fn dashed_guid(guid: &str) -> Option<String> {
+    let n = printed_bytes(guid)?;
+    Some(format!(
+        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+        n >> 96,
+        (n >> 80) & 0xffff,
+        (n >> 64) & 0xffff,
+        (n >> 48) & 0xffff,
+        n & 0xffff_ffff_ffff,
+    ))
+}
+
+/// The short form of a GUID, which SketchUp shows for a group and for a
+/// component instance: the number of the dashed form in base 64, 22 digits
+/// of `0-9 A-Z a-z _ $`. `guid` is 32 hex digits in either case, as the
+/// `guid` getters give it; `None` for any other text.
+pub fn short_guid(guid: &str) -> Option<String> {
+    const DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
+    let mut rest = printed_bytes(guid)?;
+    let mut digits = [0u8; 22];
+    for digit in digits.iter_mut().rev() {
+        let [low, ..] = rest.to_le_bytes();
+        *digit = DIGITS.get(usize::from(low & 63)).copied()?;
+        rest >>= 6;
+    }
+    Some(digits.iter().copied().map(char::from).collect())
+}
+
 /// An affine transform of points in inches, as a file stores it: a 3x3
 /// block in row-major order that multiplies a column vector, the
 /// translation in inches, and a weight.

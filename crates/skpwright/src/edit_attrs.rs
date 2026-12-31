@@ -9,8 +9,9 @@ use crate::{Attributes, Dictionary, Error, Model, Owner, OwnerId, RawModel};
 const GEO: &str = "GeoReference";
 
 impl Model {
-    /// Replace the attribute dictionaries of an owner; an empty list removes
-    /// them.
+    /// Replace the attribute dictionaries of an owner. An empty list
+    /// removes them, except the model's own `GeoReference` dictionary,
+    /// which `set_geo_location` removes.
     ///
     /// The model's own `GeoReference` dictionary, which holds what
     /// [`geo_location`](Self::geo_location) reads, stays after the list when
