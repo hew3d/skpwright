@@ -1724,24 +1724,11 @@ impl RawModel {
         // Definitions, in serialization order, keyed by ACTUAL map slot.
         let mut definitions = Vec::with_capacity(cw.defs.len());
         let mut definition_links: Vec<(u32, usize)> = Vec::new();
-        // The list can name a definition an earlier place does: the walk takes
-        // a reference there for the definition.
-        let mut listed = std::collections::HashSet::new();
         for ds in &cw.defs {
             let slot = map.get(ds.slot)?;
-            let Slot::Object(Entity::ComponentDef { meta, entities, .. }) = slot else {
+            let Slot::Object(Entity::ComponentDef { meta, .. }) = slot else {
                 return None;
             };
-            if !listed.insert(ds.slot) {
-                let texts = (meta.name.len())
-                    .saturating_add(meta.desc.len())
-                    .saturating_add(meta.source.len())
-                    .saturating_add(meta.guid.len());
-                budget.copy(row_size(slot).saturating_add(texts)).ok()?;
-                // Its entity list, in the order read.
-                let list = size_of::<crate::entity_order::Listed>();
-                budget.copy(entities.len().saturating_mul(list)).ok()?;
-            }
             let (name, guid) = (&meta.name, &meta.guid);
             let (behavior, timestamp) = (&meta.behavior, &meta.timestamp);
             if let Ok(slot) = u32::try_from(ds.slot) {
@@ -3196,13 +3183,20 @@ impl RawModel {
     pub(crate) fn read_in_part_note(&self) -> Option<Note> {
         let n = self.read_in_part_diagnostics();
         (n > 0).then(|| {
-            Note::counted(
-                NoteKind::ReadInPart,
-                n,
-                format!(
-                    "the file was read in part ({n} diagnostics); what the read skipped is not in the written file"
-                ),
-            )
+            let mut message = format!(
+                "the file was read in part ({n} diagnostics); what the read skipped is not in the written file"
+            );
+            let placed = |d: &Diagnostic| {
+                matches!(d, Diagnostic::Skipped { class, .. }
+                    if class == crate::tables::PLACED_BY_READER)
+            };
+            if self.diagnostics.iter().any(placed) {
+                message.push_str(
+                    ". Geometry with no owner is written where the reader placed it, \
+                     not where the file did.",
+                );
+            }
+            Note::counted(NoteKind::ReadInPart, n, message)
         })
     }
 
@@ -3310,15 +3304,19 @@ impl RawModel {
             .chain(results.map(|r| r.pid))
     }
 
-    /// The largest persistent id the model holds, of an entity or of any
-    /// other object, 0 for a model without ids.
-    pub(crate) fn max_pid(&self) -> u32 {
+    /// The persistent ids the model holds, of its entities and of its other
+    /// objects.
+    pub(crate) fn all_pids(&self) -> impl Iterator<Item = u32> + '_ {
         self.entity_pids()
             .chain(self.object_ids.all())
             .chain(self.carried.endless_edges().map(|e| e.pid))
             .chain(self.carried.definition_layer_ids())
-            .max()
-            .unwrap_or(0)
+    }
+
+    /// The largest persistent id the model holds, of an entity or of any
+    /// other object, 0 for a model without ids.
+    pub(crate) fn max_pid(&self) -> u32 {
+        self.all_pids().max().unwrap_or(0)
     }
 
     /// Read and parse a `.skp` file from disk.

@@ -177,7 +177,7 @@ impl Document {
             Inner::Archive(d) => d.model_within(&budget),
         };
         budget.check()?;
-        Model::from_raw_within(raw?, &self.limits, &budget)
+        Model::from_read(raw?, &self.limits, &budget)
     }
 
     /// Check the document against `original`, the bytes it was parsed

@@ -796,10 +796,11 @@ pub fn shared_layer_text(more: usize, letters: usize) -> Vec<u8> {
 /// one listed.
 ///
 /// One definition holds `inner` definitions and then `points` guide points.
-/// The list names each of the inner ones, and after each the definition that
-/// follows the points, so that every one of them reaches over all the points.
+/// The list names each of the inner ones, and after each a definition of its
+/// own that follows the points, so that every one of them reaches over all the
+/// points.
 pub fn overlapping_definitions(inner: usize, points: usize) -> Vec<u8> {
-    overlapping(inner, inner, |class, _| {
+    overlapping(inner, |class, _| {
         // The class, then the points.
         let mut entities = vec![0xFF, 0xFF, 0, 0, 18, 0];
         entities.extend(b"CConstructionPoint");
@@ -815,11 +816,11 @@ pub fn overlapping_definitions(inner: usize, points: usize) -> Vec<u8> {
     })
 }
 
-/// The file of [`overlapping_definitions`] with one inner definition, listed
-/// `times` times, that each time reaches over a placed image with a name of
-/// `letters` letters.
-pub fn overlapping_image(times: usize, letters: usize) -> Vec<u8> {
-    overlapping(1, times, |_, inner| {
+/// The file of [`overlapping_definitions`] with `count` inner definitions,
+/// each of which reaches over a placed image with a name of `letters`
+/// letters.
+pub fn overlapping_image(count: usize, letters: usize) -> Vec<u8> {
+    overlapping(count, |_, inner| {
         let mut entities = vec![0xFF, 0xFF, 1, 0, 6, 0];
         entities.extend(b"CImage");
         // No attributes and no persistent id, the drawing base, the
@@ -833,15 +834,12 @@ pub fn overlapping_image(times: usize, letters: usize) -> Vec<u8> {
     })
 }
 
-/// The file of [`overlapping_definitions`], its list `listings` pairs long.
-/// `held` gives what follows the inner definitions, entities of one class
+/// The file of [`overlapping_definitions`]: its list names each of `inner`
+/// definitions written inside the first, each followed by a definition of its
+/// own that lies after all of them. `held` gives what follows the inner definitions, entities of one class
 /// that it names first, and their number, from the slots of the class and of
 /// the first inner definition.
-fn overlapping(
-    inner: usize,
-    listings: usize,
-    held: impl Fn(u16, u16) -> (Vec<u8>, usize),
-) -> Vec<u8> {
+fn overlapping(inner: usize, held: impl Fn(u16, u16) -> (Vec<u8>, usize)) -> Vec<u8> {
     let of = |names: &[&str]| {
         let mut m = Model::new();
         for name in names {
@@ -883,18 +881,14 @@ fn overlapping(
     let (more, count) = held(short(class), short(inside(0)));
     entities.extend(more);
     let last = class + 1 + count + 2;
-    let slots = last + SLOTS - first;
+    let slots = last + SLOTS * inner - first;
 
     let mut out = one[..end].to_vec();
-    out[list..list + 4].copy_from_slice(&(2 * listings as u32 + 2).to_le_bytes());
+    out[list..list + 4].copy_from_slice(&(2 * inner as u32 + 2).to_le_bytes());
     out.extend(definition(first, inner + count, &entities));
-    for k in 0..listings {
-        out.extend(slot(inside(k % inner)));
-        if k == 0 {
-            out.extend(definition(last, 0, &[]));
-        } else {
-            out.extend(slot(last));
-        }
+    for k in 0..inner {
+        out.extend(slot(inside(k)));
+        out.extend(definition(last + SLOTS * k, 0, &[]));
     }
     let rest = &two[two.len() - (one.len() - end)..];
     out.extend(moved(&one[end..], rest, SLOTS as u16, slots));
@@ -953,8 +947,8 @@ fn patch_containers(file: &[u8], mut patch: impl FnMut(usize, &mut Record)) -> V
     patch_tree(file, |tree| each(tree, &mut 0, &mut patch))
 }
 
-/// `definitions` definitions of a 2027 file whose containers all have the id
-/// of the first's, the only one with entities: what `fill` puts in it.
+/// `definitions` definitions of a 2027 file, the first the only one with
+/// entities: what `fill` puts in it.
 pub fn shared_container(definitions: usize, fill: impl FnOnce(&mut Model, Entities)) -> Vec<u8> {
     let mut m = Model::new();
     let ids: Vec<DefinitionId> = (0..definitions)
@@ -964,11 +958,7 @@ pub fn shared_container(definitions: usize, fill: impl FnOnce(&mut Model, Entiti
         })
         .collect();
     fill(&mut m, Entities::Definition(ids[0]));
-    let mut first = None;
-    patch_containers(&write(&m, Release::R2027), |_, container| {
-        let id = find_mut(container, 0x05DE).expect("the container's id");
-        *id = first.get_or_insert_with(|| id.clone()).clone();
-    })
+    write(&m, Release::R2027)
 }
 
 /// The file of [`shared_container`] whose first container has a box of

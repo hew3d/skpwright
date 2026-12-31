@@ -278,18 +278,17 @@ mod stream_shared {
         });
     }
 
-    /// So can one definition listed many times, and each time it holds the
-    /// name of the image that lies in it.
+    /// So can many definitions over one image, and each holds its name.
     #[test]
     fn the_image_names_of_overlapping_definitions_are_charged_for_each() {
         small(|| {
-            let of = |letters| gen::overlapping_image(2_000, letters);
+            let of = |letters| gen::overlapping_image(200, letters);
             let m = Model::parse_with(&of(10), &unlimited()).expect("reads");
             let by_walk = |d: &Diagnostic| matches!(d, Diagnostic::ContinuousWalk { .. });
             assert!(m.diagnostics().iter().any(by_walk), "{:?}", m.diagnostics());
             let runs = m.as_raw().geometry.iter();
-            assert_eq!(runs.filter(|r| r.images.len() == 1).count(), 2_000);
-            is_charged_for_every_copy(&of(50_000), &of(10));
+            assert_eq!(runs.filter(|r| r.images.len() == 1).count(), 200);
+            is_charged_for_every_copy(&of(500_000), &of(10));
         });
     }
 }
@@ -832,9 +831,13 @@ mod write_repeats {
         assert!(many.len() < 3 << 20, "{} bytes", many.len());
         let (many, few) = (Model::parse(many), Model::parse(few));
         let (many, few) = (many.expect("reads"), few.expect("reads"));
+        writes_are_refused(&many, &few, releases);
+    }
+
+    fn writes_are_refused(many: &Model, few: &Model, releases: &[Release]) {
         for &release in releases {
-            write(&few, release).unwrap_or_else(|e| panic!("{release:?}: {e}"));
-            match write(&many, release) {
+            write(few, release).unwrap_or_else(|e| panic!("{release:?}: {e}"));
+            match write(many, release) {
                 Ok(w) => panic!(
                     "{release:?}: {} bytes and {} of notes",
                     w.bytes.len(),
@@ -846,6 +849,30 @@ mod write_repeats {
                 }
             }
         }
+    }
+
+    /// The model of `file` with every definition given the map index of the
+    /// first, loaded from the JSON that says so. A read of a file gives each
+    /// definition its own, short of an id at the top of the range; a document
+    /// can name any.
+    fn one_index(file: &[u8]) -> Model {
+        let mut raw = Model::parse(file).expect("reads").into_raw();
+        let first = raw.definitions[0].map_index;
+        for d in &mut raw.definitions {
+            d.map_index = first;
+        }
+        let json = Model::from_raw(raw).to_json();
+        assert!(json.len() < 8 << 20, "{} bytes", json.len());
+        let m = Model::from_json(&json).expect("loads").model;
+        let held = &m.as_raw().definitions;
+        assert_eq!(held.len(), 400);
+        assert!(held.iter().all(|d| d.map_index == first));
+        m
+    }
+
+    /// [`is_refused`] with the definitions of each file under one map index.
+    fn is_refused_shared(many: &[u8], few: &[u8], releases: &[Release]) {
+        writes_are_refused(&one_index(many), &one_index(few), releases);
     }
 
     const STREAM: &[Release] = &[Release::R2017];
@@ -891,7 +918,7 @@ mod write_repeats {
                     }
                 })
             };
-            is_refused(&of(10_000), &of(10), BOTH);
+            is_refused_shared(&of(10_000), &of(10), BOTH);
         });
     }
 
@@ -899,7 +926,7 @@ mod write_repeats {
     fn the_box_of_a_container_many_definitions_name() {
         small(|| {
             let of = |bytes| gen::shared_box(400, bytes);
-            is_refused(&of(1 << 20), &of(10), ARCHIVE);
+            is_refused_shared(&of(1 << 20), &of(10), ARCHIVE);
         });
     }
 
@@ -913,7 +940,7 @@ mod write_repeats {
                         .expect("a text");
                 })
             };
-            is_refused(&of(1 << 20), &of(10), BOTH);
+            is_refused_shared(&of(1 << 20), &of(10), BOTH);
         });
     }
 
@@ -981,7 +1008,7 @@ mod write_repeats {
     fn a_text_left_out_of_a_container_many_definitions_name() {
         small(|| {
             let of = |n| gen::shared_dangling_text(400, &"\u{7f}".repeat(n));
-            is_refused(&of(200_000), &of(10), STREAM);
+            is_refused_shared(&of(200_000), &of(10), STREAM);
         });
     }
 
@@ -989,7 +1016,7 @@ mod write_repeats {
     fn the_relationships_left_out_of_a_container_many_definitions_name() {
         small(|| {
             let of = |count| gen::shared_relationships(400, count);
-            is_refused(&of(10_000), &of(10), STREAM);
+            is_refused_shared(&of(10_000), &of(10), STREAM);
         });
     }
 
@@ -999,7 +1026,7 @@ mod write_repeats {
         small(|| {
             for tag in [0x55F6, 0x55F8, 0x55FB] {
                 let of = |bytes| gen::shared_text_record(400, tag, bytes);
-                is_refused(&of(1 << 20), &of(10), ARCHIVE);
+                is_refused_shared(&of(1 << 20), &of(10), ARCHIVE);
             }
         });
     }

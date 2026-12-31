@@ -61,6 +61,9 @@ A model prints as a JSON document that loads back as the same model, and the C l
 
 ### Fixed
 
+- A damaged older file read by the byte-scan fallback could hold recovered vertices, edges and faces that no call reached, and no diagnostic said so. The reader now places them. Geometry stored outside any definition joins the model's own entities. Geometry stored as a definition's that no definition of the file claims gets a new definition, `Component#1` and so on, placed once at the origin unless a placement in the file already names it. The position and the name are the reader's: the file's transform and name for that geometry are lost. The read records one `Diagnostic::Skipped` of the class `geometry with no owner, placed by the reader`, which makes `read_in_part()` true, and the `ReadInPart` note of a write says the geometry is written where the reader placed it.
+- A 2021+ file that gives two definitions the same id was rewritten with the first definition's geometry in both. Each definition now keeps its own, and the read records `Diagnostic::UnusualValue` of the class `definition id used twice`.
+- An older file that the whole-file read refuses and that lists a definition twice could read the definition listed before the repeat as empty. The second reader now ignores the repeated listing.
 - Documentation: `move_instance` gives the placement a new persistent id where an entity of the destination list that is not a vertex already has its id. The documentation said the id was always kept. Every scene's hidden list that holds the old id then holds the new one beside it.
 - Documentation: `Units::length_snap_length` is in inches, whatever the display unit. The reference documentation and the list of values that are not inches in `docs/SDK.md` said it was in the display unit, as the 0.10.0 entry below still does. No code converts the number, so no value changes. The specification (§16.12) lists the stored values of files in four display units, and the SketchUp web app's 1 mm preset stores 0.03937007874015748.
 - `MaterialMut::set_texture_average` on a texture that is not colorized sets the second stored color too, keeping that color's alpha, as `set_color` does. It set the first alone, so the two calls gave the same accessors and different files.
@@ -74,6 +77,9 @@ A model prints as a JSON document that loads back as the same model, and the C l
 - A stream anchor whose way leads through a definition that places itself is written with the path through it once, and an archive anchor first reached past the depth limit is no longer lost.
 - A section plane added after a rename is numbered past the highest `Section n`.
 - A ring corner that names no vertex is a null UV pair in the model JSON.
+- A damaged definition list in a 2021+ file could lose every definition with no diagnostic. The read now records `Diagnostic::Skipped` of the class `damaged pool 0x1770`.
+- An unknown item in a 2021+ file's list of 3D polylines or radial dimensions was dropped with no diagnostic. The read now records `Diagnostic::Skipped` for it, as it does in the other entity lists, and counts it in the `unknown_records` of `Diagnostic::NewerRevision`.
+- A scene's list of hidden entities or active section planes that is cut short in a 2021+ file gave the ids before the cut with no diagnostic. The read still gives those ids, and now records `Diagnostic::Skipped` of the class `scene hidden entities` or `scene active section planes`.
 
 ## [0.11.0] (2026-12-23)
 

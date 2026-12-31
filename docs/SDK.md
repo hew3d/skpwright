@@ -571,9 +571,10 @@ The **byte-scan fallback** is used only when both fail, for a damaged
 stream file or one of a version the grammar does not hold, and is
 recorded as a diagnostic. It reads less: no texts, dimensions or
 fonts, no scene id lists, and every persistent id 0. A model read this
-way is for reading. Written back, its definitions are empty, because
-the fallback ties a definition to its geometry in a way the writers
-do not follow.
+way is for reading. Written back, the definitions it found in the file
+are empty, because the fallback ties a definition to its geometry in a
+way the writers do not follow. A definition the reader made for geometry
+with no owner keeps its geometry.
 
 ### Build and change a model
 
@@ -1280,6 +1281,22 @@ file. On a
 stream-container file the diagnostics are resyncs, skipped records, filtered runs and
 fallback decisions.
 
+The byte-scan fallback can find vertices, edges or faces in a list that
+neither the model root nor any definition owns. The reader places them: a
+list with no key joins the model's own entities, and a list with a key
+gets a definition of its own (`Component#1` and so on), placed once in the
+model at identity unless the file already names that key. A definition made
+this way whose key only unreached placements name may have no placement
+reachable from the root. The position and the name are the reader's, not the
+file's. Such a read adds one
+`Skipped { class: "geometry with no owner, placed by the reader" }`, whose
+`at` is where the first of those lists starts and whose `bytes` is the
+length of all of them together. It makes `read_in_part()` true, and the
+`ReadInPart` note of a write says that the geometry is written where the
+reader placed it. A byte-scan read of release 17 on is refused for
+writing. A model built in code never has the diagnostic, and one loaded
+from JSON has it only where its read did.
+
 Some records and fields have the same value in every file SketchUp was
 seen to write, and the writers write that value as a constant. A file
 that holds another value there is read whole and the value is kept: the
@@ -1289,6 +1306,10 @@ differ. An `UnusualValue` does not make `Model::read_in_part()` true.
 The attribute dictionaries of a layer color's material and a watermark
 record's background byte that disagrees with its place in the list are
 two such values: each is kept and reported this way.
+A 2021+ file that gives two definitions one id is reported this way too,
+with the class `definition id used twice`: each definition is read with
+its own entities, references to the id mean the first, and a write gives
+the later one an id of its own.
 Some constants are not kept: one that names another object, one that
 follows from a value the model holds, the type and the texture flag of a
 layer's textured material, a string that is not valid UTF-16, and the

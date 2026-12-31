@@ -889,6 +889,23 @@ pub(crate) fn scenes(
         pg.budget.copy(style.map_or(0, String::len))?;
         let match_photo = uint(pg.get(0x7156)).and_then(|id| photos.get(&id));
         pg.budget.copy(match_photo.map_or(0, photo_size))?;
+        // A cut list keeps the ids before the cut, and is reported.
+        let (hidden_entities, cut) = ids_checked(pg.get(0x714B));
+        if let Some(r) = pg.get(0x714B).filter(|_| cut) {
+            diags.push(crate::Diagnostic::Skipped {
+                class: "scene hidden entities".into(),
+                at: r.record_at(),
+                bytes: r.record_len(),
+            });
+        }
+        let (active_section_planes, cut) = ids_checked(pg.get(0x7151));
+        if let Some(r) = pg.get(0x7151).filter(|_| cut) {
+            diags.push(crate::Diagnostic::Skipped {
+                class: "scene active section planes".into(),
+                at: r.record_at(),
+                bytes: r.record_len(),
+            });
+        }
         out.push(Scene {
             name,
             description: text(base.get(0x6F56)),
@@ -899,8 +916,8 @@ pub(crate) fn scenes(
             style: style.cloned(),
             shadows,
             axes,
-            hidden_entities: ids(pg.get(0x714B)),
-            active_section_planes: ids(pg.get(0x7151)),
+            hidden_entities,
+            active_section_planes,
             hidden_layers: ids(pg.get(0x7150))
                 .iter()
                 .filter_map(|id| layer_index.get(id).copied())

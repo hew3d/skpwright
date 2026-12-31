@@ -369,7 +369,7 @@ pub mod unstable {
     pub fn costs(bytes: &[u8]) -> Result<Costs, crate::Error> {
         let budget = crate::budget::Budget::unlimited();
         let raw = crate::RawModel::parse_within(bytes, &budget)?;
-        let model = crate::Model::from_raw_within(raw, &crate::ReadOptions::new(), &budget)?;
+        let model = crate::Model::from_read(raw, &crate::ReadOptions::new(), &budget)?;
         let validate = crate::budget::Budget::unlimited();
         model.validate_within(&validate);
         let mesh = crate::budget::Budget::unlimited();

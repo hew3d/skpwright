@@ -150,7 +150,11 @@ const KNOWN_CONTAINER: &[u16] = &[
 /// A pool of entities under `n`, read up to the first damaged record; the
 /// damage is recorded. `None` when the pool is absent.
 pub(crate) fn pool<'a>(n: &Node<'a>, tag: u16, diags: &mut Vec<Diagnostic>) -> Option<Node<'a>> {
-    let r = n.get(tag)?;
+    Some(pool_of(n.get(tag)?, tag, diags))
+}
+
+/// The pool record `r` of tag `tag`, read as [`pool`] reads one.
+fn pool_of<'a>(r: Rec<'a>, tag: u16, diags: &mut Vec<Diagnostic>) -> Node<'a> {
     let (node, damaged) = Node::of_lenient(r);
     if let Some(at) = damaged {
         diags.push(Diagnostic::Skipped {
@@ -159,7 +163,7 @@ pub(crate) fn pool<'a>(n: &Node<'a>, tag: u16, diags: &mut Vec<Diagnostic>) -> O
             bytes: r.end().saturating_sub(at),
         });
     }
-    Some(node)
+    node
 }
 
 /// A section's list node reached through `path`, each level read up to
@@ -387,6 +391,7 @@ const POLYLINES: u16 = 0x1395;
 const POLYLINE: u16 = 0x4844;
 const POLYLINE_POINTS: u16 = 0x4845;
 const RADIAL_DIMENSIONS: u16 = 0x139A;
+const RADIAL_DIMENSION: u16 = 0x5DC0;
 const IMAGE_PLACEMENT: u16 = 0x1F40; // wraps one instance of an image definition
 const SECTION_PLANE_NAME: u16 = 0x445E;
 const SECTION_PLANE_SYMBOL: u16 = 0x445F;
@@ -1618,6 +1623,15 @@ fn container(
     diags: &mut Vec<Diagnostic>,
 ) -> Result<Built, Error> {
     report_unknown(n, KNOWN_CONTAINER, "entity container", diags);
+    // The unknown-record scan does not descend into these two pools.
+    for (tag, item, where_) in [
+        (POLYLINES, POLYLINE, "0x1395 child"),
+        (RADIAL_DIMENSIONS, RADIAL_DIMENSION, "0x139a child"),
+    ] {
+        if let Some(r) = n.get(tag) {
+            report_unknown(&Node::of_lenient(r).0, &[item], where_, diags);
+        }
+    }
     let mut odds = Odds::new();
     let mut owned: Vec<(RunOwner, Dicts)> = Vec::new();
     // Every entity comes by here once, before it is taken.
@@ -2305,6 +2319,116 @@ pub(crate) fn note_earlier_copy(m: &mut RawModel, len: usize) {
     }
 }
 
+/// Give each later holder of a repeated definition id a key of its own,
+/// which no definition holds and nothing names, and report it: with one key
+/// for two, the later one's entities are written as the first one's. `ids`
+/// are each definition's id and the offset of its entities; `named` gives the
+/// ids that the file's references name, asked for only where an id repeats.
+/// Returns the keys made.
+#[cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::string_slice
+    )
+)]
+fn fresh_keys<'a>(
+    ids: impl Iterator<Item = (&'a mut u32, usize)>,
+    named: impl FnOnce() -> Result<HashSet<u32>, Error>,
+    budget: &Budget,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<HashSet<u32>, Error> {
+    let mut used = HashSet::new();
+    let mut repeated = Vec::new();
+    let mut greatest = 0;
+    for (id, at) in ids {
+        greatest = greatest.max(*id);
+        budget.reserve_of::<[u32; 2]>(1)?;
+        if !used.insert(*id) {
+            budget.reserve_of::<(&mut u32, usize)>(1)?;
+            repeated.push((id, at));
+        }
+    }
+    let mut fresh = HashSet::new();
+    let Some(at) = repeated.first().map(|r| r.1) else {
+        return Ok(fresh);
+    };
+    let named = named()?;
+    budget.reserve_of::<[u32; 2]>(named.len())?;
+    used.extend(named);
+    // Past the last key, the search goes on from the first.
+    let mut key = greatest.wrapping_add(1).max(1);
+    for (id, _) in repeated {
+        while used.contains(&key) {
+            key = key.wrapping_add(1).max(1);
+        }
+        // The new key, in both sets.
+        budget.reserve_of::<[u32; 4]>(1)?;
+        used.insert(key);
+        fresh.insert(key);
+        *id = key;
+    }
+    diagnostics.push(Diagnostic::UnusualValue {
+        class: "definition id used twice".into(),
+        at,
+        count: fresh.len(),
+    });
+    Ok(fresh)
+}
+
+/// The definition ids that the placements, images and procedure results of
+/// the model's and the definitions' entity containers name, those of records
+/// that are not read into the model included.
+fn named_definitions(
+    top: &Node<'_>,
+    definitions: &[&Node<'_>],
+    budget: &Budget,
+) -> Result<HashSet<u32>, Error> {
+    fn under<'n, 'a>(n: &'n Node<'a>, tag: u16) -> impl Iterator<Item = Node<'a>> + 'n {
+        n.all(tag).map(|r| Node::of_lenient(r).0)
+    }
+    fn names(list: &Node<'_>, named: &mut HashSet<u32>) -> Result<(), Error> {
+        let mut name = |placement: &Node<'_>| -> Result<(), Error> {
+            if let Some(id) = uint(placement.get(INSTANCE_DEFINITION)) {
+                placement.budget.reserve_of::<[u32; 4]>(1)?;
+                named.insert(id);
+            }
+            Ok(())
+        };
+        for pool in under(list, COMPONENTS) {
+            under(&pool, INSTANCE).try_for_each(|x| name(&x))?;
+        }
+        for (tag, holder) in [(GROUPS, GROUP), (IMAGES, IMAGE_PLACEMENT)] {
+            for pool in under(list, tag) {
+                for held in under(&pool, holder) {
+                    under(&held, INSTANCE).try_for_each(|x| name(&x))?;
+                }
+            }
+        }
+        Ok(())
+    }
+    // The damage of the root section is reported where it is read.
+    let root = pool(top, ROOT, &mut Vec::new())
+        .and_then(|r| r.get(ENTITIES))
+        .map(|r| Node::of_lenient(r).0);
+    let mut named = HashSet::new();
+    for list in definitions.iter().copied().chain(root.as_ref()) {
+        names(list, &mut named)?;
+        for wrapper in under(list, PROCEDURE_RESULT) {
+            for entities in under(&wrapper, PROCEDURE_RESULT_ENTITIES) {
+                for inner in under(&entities, ENTITIES) {
+                    names(&inner, &mut named)?;
+                }
+            }
+        }
+    }
+    budget.check()?;
+    Ok(named)
+}
+
 /// Parse a 2026 model from its archive entries — a file's ZIP, or a
 /// [`crate::ArchiveDocument`] in memory. `header_revision` is the header's
 /// revision byte, checked against the revision of `meta/meta.dat`.
@@ -2903,7 +3027,9 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     let before = diagnostics.len();
     if let Some(sec) = pool(&top, DEFINITIONS, &mut diagnostics) {
         for lrec in sec.all(0x1770) {
-            let Some(list) = pool(&Node::of_lenient(lrec).0, 0x1771, &mut diagnostics) else {
+            // Damage here hides the list's definitions.
+            let held = pool_of(lrec, 0x1770, &mut diagnostics);
+            let Some(list) = pool(&held, 0x1771, &mut diagnostics) else {
                 continue;
             };
             for drec in list.all(DEFINITION) {
@@ -2941,9 +3067,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
                 };
                 let guid: String = d.get(DEFINITION_GUID).map(Rec::hex).unwrap_or_default();
                 let rec = ents_rec;
+                // What names a repeated id means the first definition of it.
                 slots
                     .definition_name
-                    .insert(id, text(d.get(DEFINITION_NAME)));
+                    .entry(id)
+                    .or_insert_with(|| text(d.get(DEFINITION_NAME)));
                 let behavior = match crate::archive_settings::behavior(&d) {
                     Ok(b) => b,
                     Err(_) => {
@@ -3029,6 +3157,22 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
         zip.leave_out("thumbnails/");
     }
     budget.check()?;
+    budget.reserve_of::<((&mut u32, usize), &Node<'_>)>(defs.len())?;
+    let (ids, containers): (Vec<_>, Vec<_>) = (defs.iter_mut())
+        .map(|d| ((&mut d.0, d.4.off), &d.3))
+        .unzip();
+    // Read before the repeats take keys of their own.
+    let top_repeated = ids
+        .iter()
+        .filter(|(id, _)| **id == u32::MAX)
+        .nth(1)
+        .is_some();
+    let fresh = fresh_keys(
+        ids.into_iter(),
+        || named_definitions(&top, &containers, budget),
+        budget,
+        &mut diagnostics,
+    )?;
     let mut definitions = Vec::with_capacity(defs.len());
     let mut definition_links = Vec::with_capacity(defs.len());
     let mut geometry = Vec::with_capacity(defs.len().saturating_add(1));
@@ -3688,10 +3832,11 @@ fn parse_tree(zip: &dyn Entries, version: String) -> Result<RawModel, Error> {
     object_ids.styles = st.ids;
     object_ids.scenes = scene_ids;
     object_ids.photos = photo_ids;
-    crate::ObjectIds::places(
-        &mut object_ids.definitions,
-        definition_links.iter().copied(),
-    );
+    // A key the read made is no id of the file's. Nor is a repeated id at
+    // the top of the range kept: no write could number a new id past it.
+    let held = (definition_links.iter())
+        .filter(|l| !fresh.contains(&l.0) && !(top_repeated && l.0 == u32::MAX));
+    crate::ObjectIds::places(&mut object_ids.definitions, held.copied());
     crate::ObjectIds::places(
         &mut object_ids.fonts,
         font_ids.iter().map(|(&id, &at)| (id, at)),

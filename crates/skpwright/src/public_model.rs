@@ -124,15 +124,30 @@ impl Model {
 
     fn parse_charged(bytes: &[u8], options: &ReadOptions, budget: &Budget) -> Result<Model, Error> {
         let raw = RawModel::parse_within(bytes, budget)?;
+        Model::from_read(raw, options, budget)
+    }
+
+    /// The model of a file, of which `raw` is what was read: what the byte
+    /// scan found with no owner is placed first.
+    pub(crate) fn from_read(
+        mut raw: RawModel,
+        options: &ReadOptions,
+        budget: &Budget,
+    ) -> Result<Model, Error> {
+        let fell = |d: &Diagnostic| matches!(d, Diagnostic::ContinuousFallback { .. });
+        if raw.diagnostics.iter().any(fell) {
+            crate::tables::place_unowned(&mut raw, budget)?;
+        }
         Model::from_raw_within(raw, options, budget)
     }
 
     /// [`parse`](Self::parse) the file at `path`.
     ///
     /// A file read by the byte-scan fallback
-    /// ([`Diagnostic::ContinuousFallback`] with definitions) gives its
-    /// definitions no map index: a file written from the model holds them
-    /// empty.
+    /// ([`Diagnostic::ContinuousFallback`] with definitions) gives the
+    /// definitions it found in the file no map index: a file written from
+    /// the model holds them empty. One the reader made for geometry with
+    /// no owner is written with that geometry.
     pub fn read(path: impl AsRef<Path>) -> Result<Model, Error> {
         Self::read_with(path, &ReadOptions::new())
     }

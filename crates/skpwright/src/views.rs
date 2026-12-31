@@ -669,9 +669,10 @@ impl<'a> DefinitionRef<'a> {
     ///
     /// A file read by the byte-scan fallback
     /// ([`Diagnostic::ContinuousFallback`](crate::Diagnostic) with
-    /// definitions) gives its definitions no map index: their entities read
-    /// here, and a file written from the model holds those definitions
-    /// empty.
+    /// definitions) gives the definitions it found in the file no map
+    /// index: their entities read here, and a file written from the model
+    /// holds those definitions empty. One the reader made for geometry with
+    /// no owner is written with that geometry.
     pub fn entities(&self) -> Entities {
         Entities::Definition(self.id)
     }

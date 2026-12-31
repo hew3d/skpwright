@@ -38,6 +38,8 @@
     )
 )]
 
+use std::collections::HashSet;
+
 use crate::budget::Budget;
 use crate::carchive::{CArchive, Child, Slot, Stall, OVER_LIMIT};
 use crate::entity::Entity;
@@ -233,6 +235,9 @@ pub fn walk(d: &[u8], budget: &Budget) -> Result<Continuous, WalkFail> {
     let mut defs: Vec<DefSpan> = ar
         .counted(ndef)
         .map_err(|s| WalkFail::from_stall("def-list", s))?;
+    // A definition listed again is still one: a span of its own would cut
+    // short the slots of the one listed before it.
+    let mut listed = HashSet::new();
     for _ in 0..ndef {
         let start = ar.pos;
         match ar.read_object() {
@@ -242,6 +247,11 @@ pub fn walk(d: &[u8], budget: &Budget) -> Result<Continuous, WalkFail> {
                     Some(Slot::Object(Entity::ComponentDef { .. }))
                 ) =>
             {
+                ar.grow::<usize>(1)
+                    .map_err(|s| WalkFail::from_stall("definitions", s))?;
+                if !listed.insert(i) {
+                    continue;
+                }
                 let span = DefSpan {
                     slot: i,
                     start,
@@ -683,25 +693,102 @@ mod budget_tests {
         used(&listed_again(&[true, false]));
     }
 
-    /// Two bytes list a definition again, and the model then holds its
-    /// geometry once more.
+    /// The faces each definition reaches, by name, the first of a name.
+    fn faces_of(d: &[u8]) -> Vec<(String, usize)> {
+        let m = crate::Model::parse(d).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        (m.definitions())
+            .filter_map(|id| {
+                let name = m.definition(id)?.name().to_string();
+                let faces = m.faces(crate::Entities::Definition(id)).count();
+                seen.insert(name.clone()).then_some((name, faces))
+            })
+            .collect()
+    }
+
+    /// `house.skp` with its first definition listed again directly after
+    /// itself.
+    fn first_listed_twice_in_a_row() -> Vec<u8> {
+        let d = corpus("house.skp");
+        let walked = walk(&d, crate::budget::unlimited()).ok().unwrap();
+        let first = &walked.defs[0];
+        let count_at = first.start - 4;
+        let n = u32le(&d, count_at).expect("house.skp holds the count");
+        let mut out = d[..count_at].to_vec();
+        out.extend((n + 1).to_le_bytes());
+        out.extend(&d[first.start..first.end]);
+        out.extend(u16::try_from(first.slot).unwrap().to_le_bytes());
+        out.extend(&d[first.end..]);
+        refused(out)
+    }
+
+    /// A repeated listing takes no range of its own: the definition listed
+    /// before it keeps its entities, as every other does.
     #[test]
-    fn a_definition_listed_again_is_charged_again() {
+    fn a_definition_before_a_repeated_listing_keeps_its_entities() {
+        let whole = faces_of(&listed_again(&[]));
+        assert!(whole[0].1 > 0, "the first definition has a mesh");
+        assert_eq!(faces_of(&first_listed_twice_in_a_row()), whole);
+    }
+
+    /// What a repeated listing walks is a copy of what the definitions hold,
+    /// so it takes no run: every face and edge the walk read is in a run a
+    /// container reaches. (The diagnostic of the byte scan's placing cannot
+    /// say so here: the walk's reads are never placed.)
+    #[test]
+    fn a_definition_listed_again_leaves_no_run_with_no_owner() {
+        let inputs = [
+            ("walk-listed-again.skp", listed_again(&[true])),
+            ("walk-listed-twice.skp", listed_again(&[true, false])),
+            ("walk-listed-in-a-row.skp", first_listed_twice_in_a_row()),
+        ];
+        for (name, d) in inputs {
+            if let Some(dir) = std::env::var_os("SKPWRIGHT_OWNERLESS_OUT") {
+                std::fs::write(std::path::PathBuf::from(dir).join(name), &d).unwrap();
+            }
+            let m = crate::Model::parse(&d).unwrap();
+            let by_walk =
+                |x: &crate::Diagnostic| matches!(x, crate::Diagnostic::ContinuousWalk { .. });
+            assert!(m.diagnostics().iter().any(by_walk), "{:?}", m.diagnostics());
+            let raw = RawModel::parse(&d).unwrap();
+            let read = raw.geometry.iter().fold((0, 0), |(f, e), r| {
+                (f + r.mesh.faces.len(), e + r.mesh.edges.len())
+            });
+            let definitions = m.definitions().map(crate::Entities::Definition);
+            let reached = std::iter::once(crate::Entities::Root)
+                .chain(definitions)
+                .fold((0, 0), |(f, e), w| {
+                    (f + m.faces(w).count(), e + m.edges(w).count())
+                });
+            assert_eq!(reached, read, "{name}");
+        }
+    }
+
+    /// Two bytes list a definition again. The listing is passed over, so the
+    /// model holds the same geometry, and each costs no more than what notes
+    /// that it was seen.
+    #[test]
+    fn a_definition_listed_again_copies_nothing() {
         let pairs = |n: usize| [true, false].repeat(n);
         let (one, many) = (listed_again(&pairs(1)), listed_again(&pairs(51)));
         let (few, lots) = (used(&one), used(&many));
-        // Each run between the two takes at least the slots of the list.
-        let m = RawModel::parse(&one).unwrap();
-        let run = |m: &RawModel| {
-            let sizes = m.geometry.iter().map(|g| {
-                g.mesh.edges.len() * size_of::<crate::MeshEdge>()
-                    + g.mesh.faces.len() * size_of::<crate::MeshFace>()
+        let held = |d: &[u8]| {
+            let m = RawModel::parse(d).unwrap();
+            let runs = m.geometry.iter().map(|g| {
+                let mesh = &g.mesh;
+                (mesh.vertices.len(), mesh.edges.len(), mesh.faces.len())
             });
-            sizes.max().unwrap() as u64
+            (m.definitions.len(), runs.collect::<Vec<_>>())
         };
-        assert!(lots.1 - few.1 >= 50 * run(&m), "{few:?} {lots:?}");
-        let budget = ReadOptions::new().memory(few.1 + 25 * run(&m)).budget();
+        assert_eq!(held(&many), held(&one));
+        // 100 more listings of two bytes each.
+        let more = 100;
+        assert!(lots.1 >= few.1 + more * size_of::<usize>() as u64);
+        assert!(lots.1 <= few.1 + more * 128, "{few:?} {lots:?}");
+        let budget = ReadOptions::new().memory(lots.1 - 1).budget();
         let e = RawModel::parse_within(&many, &budget).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Limit);
+        let budget = ReadOptions::new().memory(lots.1).budget();
+        RawModel::parse_within(&many, &budget).unwrap();
     }
 }
