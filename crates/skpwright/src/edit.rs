@@ -1442,6 +1442,9 @@ mod slot_tests {
             let mut asked = m.clone();
             let given = [asked.new_material_slot().ok(), asked.new_layer_slot().ok()];
             assert_eq!(given, searched(&m), "seed {seed}, step {step}");
+            // Asking again, with nothing linked in between, gives the same.
+            let again = [asked.new_material_slot().ok(), asked.new_layer_slot().ok()];
+            assert_eq!(again, given, "again, seed {seed}, step {step}");
         }
     }
 
@@ -1484,8 +1487,9 @@ mod slot_tests {
         }
     }
 
-    /// Slots that entities name and no link holds are not given, also once
-    /// what named them is gone.
+    /// Slots that entities name and no link holds are not given. A slot
+    /// already collected as named stays reserved once the guides that named
+    /// it are removed: the search, over the cached set, still skips it.
     #[test]
     fn slots_named_without_a_link_give_what_the_search_finds() {
         for seed in 0..40 {
@@ -1504,6 +1508,7 @@ mod slot_tests {
             for guide in guides {
                 m.remove_guide(guide).expect("removed");
             }
+            assert_eq!(m.new_material_slot().ok(), Some(5));
             compare(m, seed, 150);
         }
     }
