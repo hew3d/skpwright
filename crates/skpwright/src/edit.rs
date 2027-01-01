@@ -104,6 +104,42 @@ impl Names {
     }
 }
 
+/// The slots of a link list, kept from one call to the next. A link is only
+/// ever added at the end of its list until a removal, which drops this.
+#[derive(Debug, Clone)]
+struct Slots {
+    /// The slots that something names without a link, and those of the links
+    /// counted.
+    used: HashSet<u16>,
+    /// The number of links counted.
+    links: usize,
+    /// A slot below which every one from 1 is used.
+    next: u16,
+}
+
+impl Slots {
+    fn new(named: &HashSet<u16>) -> Slots {
+        Slots {
+            used: named.clone(),
+            links: 0,
+            next: 1,
+        }
+    }
+
+    /// The lowest slot from 1 to 65,535 that no link uses and nothing names.
+    fn free(&mut self, links: &[(u16, usize)]) -> Result<u16, Error> {
+        debug_assert!(self.links <= links.len(), "a removal keeps the slots");
+        let added = links.iter().skip(self.links);
+        self.used.extend(added.map(|l| l.0));
+        self.links = links.len();
+        while self.used.contains(&self.next) {
+            let next = self.next.checked_add(1);
+            self.next = next.ok_or_else(|| Error::limit("no slot is free".into()))?;
+        }
+        Ok(self.next)
+    }
+}
+
 /// A layer folder by its position in the pre-order of the tree.
 #[derive(Debug, Clone)]
 pub(crate) struct FolderAt {
@@ -123,6 +159,8 @@ pub(crate) struct FolderAt {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Lookups {
     names: [Option<Names>; 7],
+    /// The slots of the materials, then of the layers.
+    slots: [Option<Slots>; 2],
     /// The archive folders of the environments, with their number.
     pub(crate) environment_folders: Option<(usize, FolderNames)>,
     /// By run, the number of its section planes and how many are named
@@ -238,20 +276,6 @@ pub(crate) fn check_size(size: [f64; 2]) -> Result<(), Error> {
     ))
 }
 
-/// The lowest slot from 1 to 65,535 that no link uses and nothing names.
-fn free_slot(links: &[(u16, usize)], named: &HashSet<u16>) -> Result<u16, Error> {
-    let mut used = vec![false; links.len() + named.len() + 2];
-    for &slot in links.iter().map(|l| &l.0).chain(named) {
-        if let Some(held) = used.get_mut(usize::from(slot)) {
-            *held = true;
-        }
-    }
-    (used.iter().enumerate().skip(1))
-        .find(|x| !*x.1)
-        .and_then(|x| u16::try_from(x.0).ok())
-        .ok_or_else(|| Error::limit("no slot is free".into()))
-}
-
 /// The material slots, then the layer slots, that anything names, a row of
 /// `instances` that is joined to no placement included; 0 too.
 pub(crate) fn named_slots(m: &RawModel) -> [HashSet<u16>; 2] {
@@ -342,13 +366,17 @@ impl Model {
     fn new_material_slot(&mut self) -> Result<u16, Error> {
         let raw = &self.raw;
         let named = self.tables.unlinked.get_or_insert_with(|| unlinked(raw));
-        free_slot(&self.raw.material_links, &named[0])
+        let slots = &mut self.tables.lookups.slots[0];
+        let slots = slots.get_or_insert_with(|| Slots::new(&named[0]));
+        slots.free(&raw.material_links)
     }
 
     fn new_layer_slot(&mut self) -> Result<u16, Error> {
         let raw = &self.raw;
         let named = self.tables.unlinked.get_or_insert_with(|| unlinked(raw));
-        free_slot(&self.raw.layer_links, &named[1])
+        let slots = &mut self.tables.lookups.slots[1];
+        let slots = slots.get_or_insert_with(|| Slots::new(&named[1]));
+        slots.free(&raw.layer_links)
     }
 
     /// `Limit` when no material slot is free.
@@ -1270,5 +1298,258 @@ impl LayerFolderMut<'_> {
             self.edit(|f| f.hidden_on_new_pages = hidden)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod add_growth_tests {
+    use crate::{Color, Model};
+
+    // A model holds 65,535 material slots and as many layer slots, so the
+    // larger size, eight times the smaller, stays under that.
+
+    #[test]
+    fn adding_materials_takes_linear_time() {
+        let make = |n| (Model::new(), n);
+        crate::growth::assert_near_linear(4_000, make, |(m, n)| {
+            for k in 0..*n {
+                m.add_material(&format!("M{k}"), Color::new(1, 2, 3, 255))
+                    .expect("a material");
+            }
+        });
+    }
+
+    #[test]
+    fn adding_layers_takes_linear_time() {
+        let make = |n| (Model::new(), n);
+        crate::growth::assert_near_linear(4_000, make, |(m, n)| {
+            for k in 0..*n {
+                m.add_layer(&format!("L{k}")).expect("a layer");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use std::collections::HashSet;
+
+    use super::{default_layer, named_slots, unlinked};
+    use crate::{Color, Entities, LayerId, Material, MaterialId, Model, Transform};
+
+    /// The search that marks every link, for each list.
+    fn searched(m: &Model) -> [Option<u16>; 2] {
+        let named = (m.tables.unlinked.clone()).unwrap_or_else(|| unlinked(&m.raw));
+        let free = |links: &[(u16, usize)], named: &HashSet<u16>| {
+            let mut used = vec![false; 65_536];
+            used[0] = true;
+            for &slot in links.iter().map(|l| &l.0).chain(named) {
+                used[usize::from(slot)] = true;
+            }
+            used.iter().position(|u| !u).map(|at| at as u16)
+        };
+        [
+            free(&m.raw.material_links, &named[0]),
+            free(&m.raw.layer_links, &named[1]),
+        ]
+    }
+
+    /// Where the links added to a list since it had `len` are: one, in the
+    /// slot `want`, that nothing named.
+    fn assert_added(links: &[(u16, usize)], len: usize, want: u16, named: &HashSet<u16>) {
+        let added: Vec<u16> = links[len..].iter().map(|l| l.0).collect();
+        // The default layer of a model that listed none is listed in slot 0.
+        let added: Vec<u16> = added.into_iter().filter(|&s| s != 0).collect();
+        assert_eq!(added, [want]);
+        assert!(!named.contains(&want), "slot {want} is named");
+        assert!(links[..len].iter().all(|l| l.0 != want), "{want} is linked");
+    }
+
+    /// Adds, uses, removals and copies in a mixed order, every slot given
+    /// compared with the search.
+    fn compare(mut m: Model, seed: u32, steps: usize) {
+        let mut state = seed;
+        let mut random = |below: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) as usize % below
+        };
+        let (_, group) = m
+            .add_group(Entities::Root, "", Transform::IDENTITY)
+            .expect("a group");
+        let mut kept = m.clone();
+        for step in 0..steps {
+            let want = searched(&m);
+            let named = named_slots(&m.raw);
+            let lens = [m.raw.material_links.len(), m.raw.layer_links.len()];
+            let materials: Vec<MaterialId> = m.materials().collect();
+            let layers: Vec<LayerId> = m.layers().collect();
+            match random(16) {
+                0..=3 => {
+                    let made = m.add_material("m", Color::new(1, 2, 3, 255));
+                    assert_eq!(made.is_ok(), want[0].is_some());
+                    if let Some(want) = want[0] {
+                        assert_added(&m.raw.material_links, lens[0], want, &named[0]);
+                    }
+                }
+                4..=7 => {
+                    let made = m.add_layer("l");
+                    assert_eq!(made.is_ok(), want[1].is_some());
+                    if let Some(want) = want[1] {
+                        assert_added(&m.raw.layer_links, lens[1], want, &named[1]);
+                    }
+                }
+                8 | 9 if !materials.is_empty() => {
+                    let id = materials[random(materials.len())];
+                    m.remove_material(id).expect("removed");
+                }
+                10 | 11 if layers.len() > 1 => {
+                    let id = layers[1 + random(layers.len() - 1)];
+                    m.remove_layer(id).expect("removed");
+                }
+                // A use links the material or the layer if nothing does.
+                12 if !materials.is_empty() => {
+                    let id = materials[random(materials.len())];
+                    let mut group = m.instance_mut(group).expect("the group");
+                    let set = group.set_material(Some(id));
+                    if m.raw.material_links.len() > lens[0] {
+                        let want = want[0].expect("a slot");
+                        assert_added(&m.raw.material_links, lens[0], want, &named[0]);
+                    } else {
+                        assert!(set.is_ok() || want[0].is_none());
+                    }
+                }
+                13 if layers.len() > 1 => {
+                    let id = layers[1 + random(layers.len() - 1)];
+                    let mut group = m.instance_mut(group).expect("the group");
+                    let set = group.set_layer(id);
+                    if m.raw.layer_links.len() > lens[1] {
+                        let want = want[1].expect("a slot");
+                        assert_added(&m.raw.layer_links, lens[1], want, &named[1]);
+                    } else {
+                        assert!(set.is_ok() || want[1].is_none());
+                    }
+                }
+                // Back to an earlier copy, and a copy to go back to.
+                14 => std::mem::swap(&mut m, &mut kept),
+                15 if step % 5 == 0 => {
+                    m.remove_unused_materials();
+                    m.remove_unused_layers();
+                }
+                _ => kept = m.clone(),
+            }
+            // On a copy, so that the calls above also meet slots not yet
+            // collected.
+            let mut asked = m.clone();
+            let given = [asked.new_material_slot().ok(), asked.new_layer_slot().ok()];
+            assert_eq!(given, searched(&m), "seed {seed}, step {step}");
+        }
+    }
+
+    /// A model of linked and unlinked materials and layers.
+    fn linked(materials: &[u16], layers: &[u16], more: usize) -> Model {
+        let mut raw = Model::new().into_raw();
+        for k in 0..materials.len() + more {
+            raw.materials.push(Material::Solid {
+                name: format!("M{k}"),
+                rgba: [1, 2, 3, 255],
+                opacity: 1.0,
+                colorize_type: 0,
+            });
+        }
+        for k in 0..layers.len() + more {
+            let mut layer = default_layer();
+            layer.name = format!("L{k}");
+            raw.layers.push(layer);
+        }
+        (raw.material_links).extend(materials.iter().enumerate().map(|(at, &s)| (s, at)));
+        (raw.layer_links).extend(layers.iter().enumerate().map(|(at, &s)| (s, at + 1)));
+        Model::from_raw(raw)
+    }
+
+    #[test]
+    fn a_new_model_gives_the_slots_the_search_finds() {
+        for seed in 0..40 {
+            compare(Model::new(), seed, 150);
+            // One that lists no layer.
+            compare(Model::from_raw(Default::default()), seed, 150);
+        }
+    }
+
+    #[test]
+    fn links_with_gaps_and_out_of_order_give_the_slots_the_search_finds() {
+        let sparse = [9, 2, 700, 3, 65_535, 5, 2, 1, 12];
+        for seed in 0..40 {
+            compare(linked(&sparse, &sparse[1..], 6), seed, 150);
+            compare(linked(&[], &[], 6), seed, 150);
+        }
+    }
+
+    /// Slots that entities name and no link holds are not given, also once
+    /// what named them is gone.
+    #[test]
+    fn slots_named_without_a_link_give_what_the_search_finds() {
+        for seed in 0..40 {
+            let mut raw = linked(&[4, 1], &[2, 6], 3).into_raw();
+            for slot in [2, 3, 8, 65_535] {
+                raw.guides.push(crate::Guide {
+                    material: Some(slot),
+                    layer: slot + u16::from(slot == 2),
+                    ..Default::default()
+                });
+            }
+            let mut m = Model::from_raw(raw);
+            compare(m.clone(), seed, 150);
+            assert_eq!(m.new_material_slot().ok(), Some(5));
+            let guides: Vec<_> = m.guides(Entities::Root).collect();
+            for guide in guides {
+                m.remove_guide(guide).expect("removed");
+            }
+            compare(m, seed, 150);
+        }
+    }
+
+    /// Nearly every slot linked, highest first: the last few are found, then
+    /// none is, then those a removal frees.
+    #[test]
+    fn a_full_list_gives_the_slots_the_search_finds() {
+        let most: Vec<u16> = (1..=65_535).rev().filter(|s| s % 30_000 != 7).collect();
+        let mut m = linked(&most, &most, 0);
+        for _ in 0..4 {
+            let want = searched(&m);
+            let len = m.raw.material_links.len();
+            let made = m.add_material("m", Color::new(1, 2, 3, 255));
+            assert_eq!(made.is_ok(), want[0].is_some());
+            let added = m.raw.material_links.get(len).map(|l| l.0);
+            assert_eq!(added, want[0]);
+            let len = m.raw.layer_links.len();
+            assert_eq!(m.add_layer("l").is_ok(), want[1].is_some());
+            assert_eq!(m.raw.layer_links.get(len).map(|l| l.0), want[1]);
+        }
+        assert_eq!(searched(&m), [None, None]);
+        let material = m.materials().nth(500).expect("a material");
+        m.remove_material(material).expect("removed");
+        let layer = m.layers().nth(500).expect("a layer");
+        m.remove_layer(layer).expect("removed");
+        let want = searched(&m);
+        assert!(want.iter().all(Option::is_some));
+        let given = [m.new_material_slot().ok(), m.new_layer_slot().ok()];
+        assert_eq!(given, want);
+    }
+
+    #[test]
+    fn models_of_files_give_the_slots_the_search_finds() {
+        for name in [
+            "2017/house-plus.skp",
+            "2017/layers.skp",
+            "2026/house-plus.skp",
+            "third-party/theater-2017.skp",
+            "third-party/theater-2026.skp",
+        ] {
+            let path = format!("{}/../../corpus/{name}", env!("CARGO_MANIFEST_DIR"));
+            let m = Model::read(&path).expect(&path);
+            for seed in 0..3 {
+                compare(m.clone(), seed, 40);
+            }
+        }
     }
 }
