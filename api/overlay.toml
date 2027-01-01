@@ -470,6 +470,9 @@ json_none = "worked out from the content"
 [items."Model::read_in_part"]
 json_none = "worked out from the diagnostics"
 
+[items."Model::read_lost_content"]
+json_none = "worked out from the diagnostics"
+
 [items."Model::features_used"]
 json_none = "worked out from the content"
 
@@ -747,3 +750,9 @@ arg_names = { d = { c = "data", js = "data", python = "data" } }
 
 [items."LayerRef::page_behavior"]
 json_compare = "present"
+
+[items."SceneRef::hidden_entity_persistent_ids"]
+json_none = "the document names the entities, not the stored ids"
+
+[items."SceneRef::active_section_plane_persistent_ids"]
+json_none = "the document names the section planes, not the stored ids"

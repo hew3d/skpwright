@@ -1529,6 +1529,8 @@ export class Model {
   radialDimensions(within: Entities): RadialDimension[];
   /** Whether part of the file was lost or could not be taken in the read: the diagnostics hold a resync, a truncation, a skipped record, a cut dictionary tree, an unread value, a newer revision or an unresolved shared texture. */
   readInPart(): boolean;
+  /** Whether the read may have lost or misplaced part of what the model draws: entities, definitions and placements, or the materials, layers and texture placement they use. A write does not restore what a read skipped, so check this before overwriting the file the model was read from. `read_in_part` does not include it: either can be `true` while the other is `false`. */
+  readLostContent(): boolean;
   /** Take a face's normal anew from its outer loop, after its vertices moved. `ErrorKind::InvalidInput` when that loop bounds no area any more. */
   recomputeNormal(face: FaceId): void;
   /** The relationships of one container: pairs of its entities that the file ties together. What a relationship means is not decoded. A stored pair whose identifier names no entity, or more than one, is left out. */
@@ -2509,6 +2511,8 @@ export class Scene {
   setThumbnail(thumbnail?: Uint8Array | null | undefined): void;
   /** Set the page's own transition time in seconds, `None` for the model's. */
   setTransitionS(seconds?: number | null | undefined): void;
+  /** The persistent ids the scene stores for its active section planes, in the stored order, including an id that no entity holds. */
+  activeSectionPlanePersistentIds(): number[];
   /** The section planes that are active on the scene: for each stored persistent id, the entity it names as in `hidden_entities`, where that is a section plane. An id that names an entity of another kind names no plane, as a write keeps it on that entity. */
   activeSectionPlanes(): SectionPlaneId[];
   /** The drawing axes, when the scene saves them. */
@@ -2521,6 +2525,8 @@ export class Scene {
   environment(): EnvironmentId | undefined;
   /** The entities the scene hides: one for each stored persistent id, in the stored order. Where entities other than vertices share an id, it names one of the model's own entities if it has any, else one of a definition's: the one a write keeps the id on. An id that only a vertex has names nothing. */
   hiddenEntities(): EntityId[];
+  /** The persistent ids the scene stores for the entities it hides, in the stored order, including an id that no entity holds. */
+  hiddenEntityPersistentIds(): number[];
   /** The layers the scene hides. */
   hiddenLayers(): LayerId[];
   /** Whether the scene takes part in the animation. */

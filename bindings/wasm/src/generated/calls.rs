@@ -1354,8 +1354,17 @@ impl Model {
             Ok(js(&value.give(), None))
         })
     }
+    #[wasm_bindgen(js_name = "readLostContent")]
+    pub fn call_107_model_read_lost_content(&self) -> Result<JsValue, JsValue> {
+        call(|| {
+            let guard = self.model.borrow();
+            let model = guard.as_ref().ok_or_else(freed)?;
+            let value = model.read_lost_content();
+            Ok(js(&value.give(), None))
+        })
+    }
     #[wasm_bindgen(js_name = "recomputeNormal")]
-    pub fn call_107_model_recompute_normal(&self, face: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_108_model_recompute_normal(&self, face: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let face: skpwright::FaceId = take(&face, "face")?;
             let mut guard = self.model.borrow_mut();
@@ -1365,7 +1374,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "relationships")]
-    pub fn call_108_model_relationships(&self, within: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_109_model_relationships(&self, within: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let within: skpwright::Entities = take(&within, "within")?;
             let guard = self.model.borrow();
@@ -1375,7 +1384,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "release")]
-    pub fn call_109_model_release(&self) -> Result<JsValue, JsValue> {
+    pub fn call_110_model_release(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -1384,7 +1393,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeClassification")]
-    pub fn call_110_model_remove_classification(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_111_model_remove_classification(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::ClassificationId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1394,7 +1403,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeCurve")]
-    pub fn call_111_model_remove_curve(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_112_model_remove_curve(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::CurveId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1404,7 +1413,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeDefinition")]
-    pub fn call_112_model_remove_definition(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_113_model_remove_definition(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::DefinitionId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1414,7 +1423,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeDimension")]
-    pub fn call_113_model_remove_dimension(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_114_model_remove_dimension(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::DimensionId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1424,7 +1433,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeEdge")]
-    pub fn call_114_model_remove_edge(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_115_model_remove_edge(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::EdgeId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1434,7 +1443,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeEnvironment")]
-    pub fn call_115_model_remove_environment(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_116_model_remove_environment(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::EnvironmentId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1444,7 +1453,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeFace")]
-    pub fn call_116_model_remove_face(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_117_model_remove_face(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::FaceId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1454,7 +1463,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeFont")]
-    pub fn call_117_model_remove_font(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_118_model_remove_font(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::FontId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1464,7 +1473,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeGuide")]
-    pub fn call_118_model_remove_guide(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_119_model_remove_guide(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::GuideId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1474,7 +1483,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeGuidePoint")]
-    pub fn call_119_model_remove_guide_point(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_120_model_remove_guide_point(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::GuidePointId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1484,7 +1493,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeHatchPattern")]
-    pub fn call_120_model_remove_hatch_pattern(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_121_model_remove_hatch_pattern(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::HatchPatternId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1494,7 +1503,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeImage")]
-    pub fn call_121_model_remove_image(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_122_model_remove_image(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::ImageId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1504,7 +1513,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeInstance")]
-    pub fn call_122_model_remove_instance(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_123_model_remove_instance(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::InstanceId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1514,7 +1523,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeLayer")]
-    pub fn call_123_model_remove_layer(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_124_model_remove_layer(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::LayerId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1524,7 +1533,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeLayerFolder")]
-    pub fn call_124_model_remove_layer_folder(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_125_model_remove_layer_folder(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::LayerFolderId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1534,7 +1543,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeMaterial")]
-    pub fn call_125_model_remove_material(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_126_model_remove_material(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::MaterialId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1544,7 +1553,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removePolyline")]
-    pub fn call_126_model_remove_polyline(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_127_model_remove_polyline(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::PolylineId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1554,7 +1563,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeProcedure")]
-    pub fn call_127_model_remove_procedure(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_128_model_remove_procedure(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::ProcedureId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1564,7 +1573,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeRadialDimension")]
-    pub fn call_128_model_remove_radial_dimension(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_129_model_remove_radial_dimension(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::RadialDimensionId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1574,7 +1583,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeScene")]
-    pub fn call_129_model_remove_scene(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_130_model_remove_scene(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::SceneId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1584,7 +1593,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeSectionPlane")]
-    pub fn call_130_model_remove_section_plane(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_131_model_remove_section_plane(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::SectionPlaneId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1594,7 +1603,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeSnap")]
-    pub fn call_131_model_remove_snap(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_132_model_remove_snap(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::SnapId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1604,7 +1613,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeStyle")]
-    pub fn call_132_model_remove_style(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_133_model_remove_style(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::StyleId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1614,7 +1623,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeText")]
-    pub fn call_133_model_remove_text(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_134_model_remove_text(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::TextId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1624,7 +1633,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeUnplacedGroups")]
-    pub fn call_134_model_remove_unplaced_groups(&self) -> Result<JsValue, JsValue> {
+    pub fn call_135_model_remove_unplaced_groups(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let mut guard = self.model.borrow_mut();
             let model = guard.as_mut().ok_or_else(freed)?;
@@ -1633,7 +1642,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeUnusedLayers")]
-    pub fn call_135_model_remove_unused_layers(&self) -> Result<JsValue, JsValue> {
+    pub fn call_136_model_remove_unused_layers(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let mut guard = self.model.borrow_mut();
             let model = guard.as_mut().ok_or_else(freed)?;
@@ -1642,7 +1651,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeUnusedMaterials")]
-    pub fn call_136_model_remove_unused_materials(&self) -> Result<JsValue, JsValue> {
+    pub fn call_137_model_remove_unused_materials(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let mut guard = self.model.borrow_mut();
             let model = guard.as_mut().ok_or_else(freed)?;
@@ -1651,7 +1660,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "removeWatermark")]
-    pub fn call_137_model_remove_watermark(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_138_model_remove_watermark(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::WatermarkId = take(&id, "id")?;
             let mut guard = self.model.borrow_mut();
@@ -1661,7 +1670,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "renderHatch")]
-    pub fn call_138_model_render_hatch(&self) -> Result<JsValue, JsValue> {
+    pub fn call_139_model_render_hatch(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -1670,7 +1679,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "rendering")]
-    pub fn call_139_model_rendering(&self) -> Result<JsValue, JsValue> {
+    pub fn call_140_model_rendering(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -1679,7 +1688,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "retainEdges")]
-    pub fn call_140_model_retain_edges(
+    pub fn call_141_model_retain_edges(
         &self,
         within: JsValue,
         keep: JsValue,
@@ -1697,7 +1706,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "retainFaces")]
-    pub fn call_141_model_retain_faces(
+    pub fn call_142_model_retain_faces(
         &self,
         within: JsValue,
         keep: JsValue,
@@ -1715,7 +1724,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "revision")]
-    pub fn call_142_model_revision(&self) -> Result<JsValue, JsValue> {
+    pub fn call_143_model_revision(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -1724,7 +1733,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "saveHistory")]
-    pub fn call_143_model_save_history(&self) -> Result<JsValue, JsValue> {
+    pub fn call_144_model_save_history(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -1733,7 +1742,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "scene")]
-    pub fn call_144_model_scene(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_145_model_scene(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::SceneId = take(&id, "id")?;
             let guard = self.model.borrow();
@@ -1746,7 +1755,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "scenes")]
-    pub fn call_145_model_scenes(&self) -> Result<JsValue, JsValue> {
+    pub fn call_146_model_scenes(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -1757,7 +1766,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "sectionPlane")]
-    pub fn call_146_model_section_plane(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_147_model_section_plane(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::SectionPlaneId = take(&id, "id")?;
             let guard = self.model.borrow();
@@ -1770,7 +1779,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "sectionPlanes")]
-    pub fn call_147_model_section_planes(&self, within: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_148_model_section_planes(&self, within: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let within: skpwright::Entities = take(&within, "within")?;
             let guard = self.model.borrow();
@@ -1782,7 +1791,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "selectedScene")]
-    pub fn call_148_model_selected_scene(&self) -> Result<JsValue, JsValue> {
+    pub fn call_149_model_selected_scene(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -1791,7 +1800,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setActiveLayer")]
-    pub fn call_149_model_set_active_layer(&self, layer: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_150_model_set_active_layer(&self, layer: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let layer: skpwright::LayerId = take(&layer, "layer")?;
             let mut guard = self.model.borrow_mut();
@@ -1801,7 +1810,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setActiveSectionPlane")]
-    pub fn call_150_model_set_active_section_plane(
+    pub fn call_151_model_set_active_section_plane(
         &self,
         within: JsValue,
         plane: JsValue,
@@ -1816,7 +1825,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setActiveStyle")]
-    pub fn call_151_model_set_active_style(&self, style: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_152_model_set_active_style(&self, style: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let style: Option<skpwright::StyleId> = take(&style, "style")?;
             let mut guard = self.model.borrow_mut();
@@ -1826,7 +1835,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setAnimation")]
-    pub fn call_152_model_set_animation(&self, animation: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_153_model_set_animation(&self, animation: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let animation: skpwright::Animation = take(&animation, "animation")?;
             let mut guard = self.model.borrow_mut();
@@ -1836,7 +1845,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setAntiAliasedTextures")]
-    pub fn call_153_model_set_anti_aliased_textures(
+    pub fn call_154_model_set_anti_aliased_textures(
         &self,
         anti_aliased: JsValue,
     ) -> Result<JsValue, JsValue> {
@@ -1849,7 +1858,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setAttributes")]
-    pub fn call_154_model_set_attributes(
+    pub fn call_155_model_set_attributes(
         &self,
         owner: JsValue,
         dictionaries: JsValue,
@@ -1864,7 +1873,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setAxes")]
-    pub fn call_155_model_set_axes(&self, axes: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_156_model_set_axes(&self, axes: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let axes: Option<skpwright::Axes> = take(&axes, "axes")?;
             let mut guard = self.model.borrow_mut();
@@ -1874,7 +1883,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setCamera")]
-    pub fn call_156_model_set_camera(&self, camera: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_157_model_set_camera(&self, camera: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let camera: Option<skpwright::Camera> = take(&camera, "camera")?;
             let mut guard = self.model.borrow_mut();
@@ -1884,7 +1893,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setCoordinateReference")]
-    pub fn call_157_model_set_coordinate_reference(
+    pub fn call_158_model_set_coordinate_reference(
         &self,
         crs: JsValue,
     ) -> Result<JsValue, JsValue> {
@@ -1897,7 +1906,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setCurrentEnvironment")]
-    pub fn call_158_model_set_current_environment(
+    pub fn call_159_model_set_current_environment(
         &self,
         environment: JsValue,
     ) -> Result<JsValue, JsValue> {
@@ -1910,7 +1919,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setCurrentMaterial")]
-    pub fn call_159_model_set_current_material(
+    pub fn call_160_model_set_current_material(
         &self,
         material: JsValue,
     ) -> Result<JsValue, JsValue> {
@@ -1923,7 +1932,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setCurrentStyle")]
-    pub fn call_160_model_set_current_style(&self, current: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_161_model_set_current_style(&self, current: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let current: Option<skpwright::CurrentStyle> = take(&current, "current")?;
             let mut guard = self.model.borrow_mut();
@@ -1933,7 +1942,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setDimensionDefaults")]
-    pub fn call_161_model_set_dimension_defaults(
+    pub fn call_162_model_set_dimension_defaults(
         &self,
         defaults: JsValue,
     ) -> Result<JsValue, JsValue> {
@@ -1946,7 +1955,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setGeoLocation")]
-    pub fn call_162_model_set_geo_location(&self, location: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_163_model_set_geo_location(&self, location: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let location: Option<skpwright::GeoLocation> = take(&location, "location")?;
             let mut guard = self.model.borrow_mut();
@@ -1956,7 +1965,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setLimits")]
-    pub fn call_163_model_set_limits(&self, options: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_164_model_set_limits(&self, options: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let options: skpwright::ReadOptions = match given(&options) {
                 None => skpwright::ReadOptions::new(),
@@ -1969,7 +1978,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setPoint")]
-    pub fn call_164_model_set_point(&self, v: JsValue, to: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_165_model_set_point(&self, v: JsValue, to: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let v: skpwright::VertexId = take(&v, "v")?;
             let to: [f64; 3] = take(&to, "to")?;
@@ -1980,7 +1989,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setPreview")]
-    pub fn call_165_model_set_preview(&self, preview: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_166_model_set_preview(&self, preview: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let preview: Option<Vec<u8>> = arg_maybe_bytes(&preview, "preview")?;
             let mut guard = self.model.borrow_mut();
@@ -1990,7 +1999,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setProcedureKindDescription")]
-    pub fn call_166_model_set_procedure_kind_description(
+    pub fn call_167_model_set_procedure_kind_description(
         &self,
         name: JsValue,
         description: JsValue,
@@ -2005,7 +2014,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setRenderHatch")]
-    pub fn call_167_model_set_render_hatch(&self, hatch: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_168_model_set_render_hatch(&self, hatch: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let hatch: Option<skpwright::RenderHatch> = take(&hatch, "hatch")?;
             let mut guard = self.model.borrow_mut();
@@ -2015,7 +2024,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setRendering")]
-    pub fn call_168_model_set_rendering(&self, rendering: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_169_model_set_rendering(&self, rendering: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let rendering: Option<skpwright::RenderingOptions> = take(&rendering, "rendering")?;
             let mut guard = self.model.borrow_mut();
@@ -2025,7 +2034,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setSelectedScene")]
-    pub fn call_169_model_set_selected_scene(&self, scene: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_170_model_set_selected_scene(&self, scene: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let scene: Option<skpwright::SceneId> = take(&scene, "scene")?;
             let mut guard = self.model.borrow_mut();
@@ -2035,7 +2044,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setShadows")]
-    pub fn call_170_model_set_shadows(&self, shadows: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_171_model_set_shadows(&self, shadows: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let shadows: Option<skpwright::ShadowInfo> = take(&shadows, "shadows")?;
             let mut guard = self.model.borrow_mut();
@@ -2045,7 +2054,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setStyleModified")]
-    pub fn call_171_model_set_style_modified(&self, modified: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_172_model_set_style_modified(&self, modified: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let modified: bool = take(&modified, "modified")?;
             let mut guard = self.model.borrow_mut();
@@ -2055,7 +2064,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setTextDefaults")]
-    pub fn call_172_model_set_text_defaults(&self, defaults: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_173_model_set_text_defaults(&self, defaults: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let defaults: Option<skpwright::TextDefaults> = take(&defaults, "defaults")?;
             let mut guard = self.model.borrow_mut();
@@ -2065,7 +2074,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setThumbnail")]
-    pub fn call_173_model_set_thumbnail(&self, thumbnail: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_174_model_set_thumbnail(&self, thumbnail: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let thumbnail: Option<Vec<u8>> = arg_maybe_bytes(&thumbnail, "thumbnail")?;
             let mut guard = self.model.borrow_mut();
@@ -2075,7 +2084,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "setUnits")]
-    pub fn call_174_model_set_units(&self, units: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_175_model_set_units(&self, units: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let units: skpwright::Units = take(&units, "units")?;
             let mut guard = self.model.borrow_mut();
@@ -2085,7 +2094,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "shadows")]
-    pub fn call_175_model_shadows(&self) -> Result<JsValue, JsValue> {
+    pub fn call_176_model_shadows(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -2094,7 +2103,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "snap")]
-    pub fn call_176_model_snap(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_177_model_snap(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::SnapId = take(&id, "id")?;
             let guard = self.model.borrow();
@@ -2107,7 +2116,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "snaps")]
-    pub fn call_177_model_snaps(&self) -> Result<JsValue, JsValue> {
+    pub fn call_178_model_snaps(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -2118,7 +2127,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "style")]
-    pub fn call_178_model_style(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_179_model_style(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::StyleId = take(&id, "id")?;
             let guard = self.model.borrow();
@@ -2131,7 +2140,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "styleModified")]
-    pub fn call_179_model_style_modified(&self) -> Result<JsValue, JsValue> {
+    pub fn call_180_model_style_modified(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -2140,7 +2149,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "styles")]
-    pub fn call_180_model_styles(&self) -> Result<JsValue, JsValue> {
+    pub fn call_181_model_styles(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -2151,7 +2160,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "text")]
-    pub fn call_181_model_text(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_182_model_text(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::TextId = take(&id, "id")?;
             let guard = self.model.borrow();
@@ -2164,7 +2173,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "textDefaults")]
-    pub fn call_182_model_text_defaults(&self) -> Result<JsValue, JsValue> {
+    pub fn call_183_model_text_defaults(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -2173,7 +2182,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "texts")]
-    pub fn call_183_model_texts(&self, within: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_184_model_texts(&self, within: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let within: skpwright::Entities = take(&within, "within")?;
             let guard = self.model.borrow();
@@ -2185,7 +2194,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "storedThumbnail")]
-    pub fn call_184_model_thumbnail(&self) -> Result<JsValue, JsValue> {
+    pub fn call_185_model_thumbnail(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -2197,7 +2206,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "toBytes")]
-    pub fn call_185_model_to_bytes(&self, options: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_186_model_to_bytes(&self, options: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let options: skpwright::WriteOptions = write_options(&options)?;
             let guard = self.model.borrow();
@@ -2207,7 +2216,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "toJsonWith")]
-    pub fn call_186_model_to_json_with(&self, options: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_187_model_to_json_with(&self, options: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let options: skpwright::JsonOptions = take(&options, "options")?;
             let guard = self.model.borrow();
@@ -2217,7 +2226,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "units")]
-    pub fn call_187_model_units(&self) -> Result<JsValue, JsValue> {
+    pub fn call_188_model_units(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -2226,7 +2235,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "uvAt")]
-    pub fn call_188_model_uv_map(
+    pub fn call_189_model_uv_map(
         &self,
         face: JsValue,
         side: JsValue,
@@ -2247,7 +2256,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "validate")]
-    pub fn call_189_model_validate(&self) -> Result<JsValue, JsValue> {
+    pub fn call_190_model_validate(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -2256,7 +2265,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "version")]
-    pub fn call_190_model_version(&self) -> Result<JsValue, JsValue> {
+    pub fn call_191_model_version(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -2265,7 +2274,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "vertex")]
-    pub fn call_191_model_vertex(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_192_model_vertex(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::VertexId = take(&id, "id")?;
             let guard = self.model.borrow();
@@ -2278,7 +2287,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "vertices")]
-    pub fn call_192_model_vertices(&self, within: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_193_model_vertices(&self, within: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let within: skpwright::Entities = take(&within, "within")?;
             let guard = self.model.borrow();
@@ -2290,7 +2299,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "walk")]
-    pub fn call_193_model_walk(&self, limit: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_194_model_walk(&self, limit: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let limit: u64 = take(&limit, "limit")?;
             let guard = self.model.borrow();
@@ -2300,7 +2309,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "watermark")]
-    pub fn call_194_model_watermark(&self, id: JsValue) -> Result<JsValue, JsValue> {
+    pub fn call_195_model_watermark(&self, id: JsValue) -> Result<JsValue, JsValue> {
         call(|| {
             let id: skpwright::WatermarkId = take(&id, "id")?;
             let guard = self.model.borrow();
@@ -2313,7 +2322,7 @@ impl Model {
         })
     }
     #[wasm_bindgen(js_name = "watermarks")]
-    pub fn call_195_model_watermarks(&self) -> Result<JsValue, JsValue> {
+    pub fn call_196_model_watermarks(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -6904,8 +6913,22 @@ impl JsScene {
             Ok(JsValue::UNDEFINED)
         })
     }
+    #[wasm_bindgen(js_name = "activeSectionPlanePersistentIds")]
+    pub fn call_20_scene_ref_active_section_plane_persistent_ids(
+        &self,
+    ) -> Result<JsValue, JsValue> {
+        call(|| {
+            let guard = self.model.borrow();
+            let model = guard.as_ref().ok_or_else(freed)?;
+            let value = model
+                .scene(self.id)
+                .ok_or_else(|| Failure::gone(self.id))?
+                .active_section_plane_persistent_ids();
+            Ok(js(&value.give(), None))
+        })
+    }
     #[wasm_bindgen(js_name = "activeSectionPlanes")]
-    pub fn call_20_scene_ref_active_section_planes(&self) -> Result<JsValue, JsValue> {
+    pub fn call_21_scene_ref_active_section_planes(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -6917,7 +6940,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "axes")]
-    pub fn call_21_scene_ref_axes(&self) -> Result<JsValue, JsValue> {
+    pub fn call_22_scene_ref_axes(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -6929,7 +6952,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "camera")]
-    pub fn call_22_scene_ref_camera(&self) -> Result<JsValue, JsValue> {
+    pub fn call_23_scene_ref_camera(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -6941,7 +6964,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "description")]
-    pub fn call_23_scene_ref_description(&self) -> Result<JsValue, JsValue> {
+    pub fn call_24_scene_ref_description(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -6953,7 +6976,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "environment")]
-    pub fn call_24_scene_ref_environment(&self) -> Result<JsValue, JsValue> {
+    pub fn call_25_scene_ref_environment(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -6965,7 +6988,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "hiddenEntities")]
-    pub fn call_25_scene_ref_hidden_entities(&self) -> Result<JsValue, JsValue> {
+    pub fn call_26_scene_ref_hidden_entities(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -6976,8 +6999,20 @@ impl JsScene {
             Ok(js(&value.give(), None))
         })
     }
+    #[wasm_bindgen(js_name = "hiddenEntityPersistentIds")]
+    pub fn call_27_scene_ref_hidden_entity_persistent_ids(&self) -> Result<JsValue, JsValue> {
+        call(|| {
+            let guard = self.model.borrow();
+            let model = guard.as_ref().ok_or_else(freed)?;
+            let value = model
+                .scene(self.id)
+                .ok_or_else(|| Failure::gone(self.id))?
+                .hidden_entity_persistent_ids();
+            Ok(js(&value.give(), None))
+        })
+    }
     #[wasm_bindgen(js_name = "hiddenLayers")]
-    pub fn call_26_scene_ref_hidden_layers(&self) -> Result<JsValue, JsValue> {
+    pub fn call_28_scene_ref_hidden_layers(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -6989,7 +7024,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "inAnimation")]
-    pub fn call_27_scene_ref_in_animation(&self) -> Result<JsValue, JsValue> {
+    pub fn call_29_scene_ref_in_animation(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7001,7 +7036,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "matchPhoto")]
-    pub fn call_28_scene_ref_match_photo(&self) -> Result<JsValue, JsValue> {
+    pub fn call_30_scene_ref_match_photo(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7013,7 +7048,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "name")]
-    pub fn call_29_scene_ref_name(&self) -> Result<JsValue, JsValue> {
+    pub fn call_31_scene_ref_name(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7025,7 +7060,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "pageExtras")]
-    pub fn call_30_scene_ref_page_extras(&self) -> Result<JsValue, JsValue> {
+    pub fn call_32_scene_ref_page_extras(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7037,7 +7072,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "rendering")]
-    pub fn call_31_scene_ref_rendering(&self) -> Result<JsValue, JsValue> {
+    pub fn call_33_scene_ref_rendering(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7049,7 +7084,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "saved")]
-    pub fn call_32_scene_ref_saved(&self) -> Result<JsValue, JsValue> {
+    pub fn call_34_scene_ref_saved(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7061,7 +7096,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "savesEnvironment")]
-    pub fn call_33_scene_ref_saves_environment(&self) -> Result<JsValue, JsValue> {
+    pub fn call_35_scene_ref_saves_environment(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7073,7 +7108,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "shadows")]
-    pub fn call_34_scene_ref_shadows(&self) -> Result<JsValue, JsValue> {
+    pub fn call_36_scene_ref_shadows(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7085,7 +7120,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "streamFlags")]
-    pub fn call_35_scene_ref_stream_flags(&self) -> Result<JsValue, JsValue> {
+    pub fn call_37_scene_ref_stream_flags(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7097,7 +7132,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "style")]
-    pub fn call_36_scene_ref_style(&self) -> Result<JsValue, JsValue> {
+    pub fn call_38_scene_ref_style(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7109,7 +7144,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "styleName")]
-    pub fn call_37_scene_ref_style_name(&self) -> Result<JsValue, JsValue> {
+    pub fn call_39_scene_ref_style_name(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;
@@ -7121,7 +7156,7 @@ impl JsScene {
         })
     }
     #[wasm_bindgen(js_name = "thumbnail")]
-    pub fn call_38_scene_ref_thumbnail(&self) -> Result<JsValue, JsValue> {
+    pub fn call_40_scene_ref_thumbnail(&self) -> Result<JsValue, JsValue> {
         call(|| {
             let guard = self.model.borrow();
             let model = guard.as_ref().ok_or_else(freed)?;

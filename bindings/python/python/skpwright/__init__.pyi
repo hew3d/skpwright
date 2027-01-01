@@ -395,6 +395,8 @@ class Model:
         """`read` within the limits of `options`. The file's length counts against the memory limit, and a longer file is not read."""
     def read_in_part(self) -> bool:
         """Whether part of the file was lost or could not be taken in the read: the diagnostics hold a resync, a truncation, a skipped record, a cut dictionary tree, an unread value, a newer revision or an unresolved shared texture."""
+    def read_lost_content(self) -> bool:
+        """Whether the read may have lost or misplaced part of what the model draws: entities, definitions and placements, or the materials, layers and texture placement they use. A write does not restore what a read skipped, so check this before overwriting the file the model was read from. `read_in_part` does not include it: either can be `true` while the other is `false`."""
     @staticmethod
     def read_with(path: str | os.PathLike[str], options: ReadOptions | None = ...) -> Model:
         """`read` within the limits of `options`. The file's length counts against the memory limit, and a longer file is not read."""
@@ -1378,6 +1380,8 @@ class Scene:
         """Set or remove the preview image, a PNG."""
     def set_transition_s(self, seconds: float | None) -> None:
         """Set the page's own transition time in seconds, `None` for the model's."""
+    def active_section_plane_persistent_ids(self) -> list[int]:
+        """The persistent ids the scene stores for its active section planes, in the stored order, including an id that no entity holds."""
     def active_section_planes(self) -> list[str]:
         """The section planes that are active on the scene: for each stored persistent id, the entity it names as in `hidden_entities`, where that is a section plane. An id that names an entity of another kind names no plane, as a write keeps it on that entity."""
     def axes(self) -> Axes | None:
@@ -1390,6 +1394,8 @@ class Scene:
         """The page's environment."""
     def hidden_entities(self) -> list[str]:
         """The entities the scene hides: one for each stored persistent id, in the stored order. Where entities other than vertices share an id, it names one of the model's own entities if it has any, else one of a definition's: the one a write keeps the id on. An id that only a vertex has names nothing."""
+    def hidden_entity_persistent_ids(self) -> list[int]:
+        """The persistent ids the scene stores for the entities it hides, in the stored order, including an id that no entity holds."""
     def hidden_layers(self) -> list[str]:
         """The layers the scene hides."""
     def in_animation(self) -> bool:

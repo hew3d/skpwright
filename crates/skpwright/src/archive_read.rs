@@ -2372,7 +2372,7 @@ fn fresh_keys<'a>(
         *id = key;
     }
     diagnostics.push(Diagnostic::UnusualValue {
-        class: "definition id used twice".into(),
+        class: crate::public_model::REPEATED_DEFINITION_ID.into(),
         at,
         count: fresh.len(),
     });

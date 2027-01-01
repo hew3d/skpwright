@@ -394,6 +394,11 @@ impl Function {
                         self.param(format!("char ***{out}"), out, "*mut *mut *mut c_char");
                         ("put_texts", "v.to_string()")
                     }
+                    "number" => {
+                        let (c, ty) = plain(api, Rule::Number, of)?;
+                        self.param(format!("{c} **{out}"), out, format!("*mut *mut {ty}"));
+                        ("put_list", "Ok(v)")
+                    }
                     other => return Err(format!("a list of {other} has no form as a result")),
                 };
                 self.param(format!("size_t *{len}"), &len, "*mut usize");

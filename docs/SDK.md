@@ -233,6 +233,7 @@ Model-wide accessors:
 | `container()` | the layout the model was read from: `Container::Stream` or `Container::Archive`; `Container::Unknown` for a model built in code |
 | `release()`, `revision()`, `min_revision()` | the release the version names; the model revision of an archive file; the lowest revision that holds every feature the model uses |
 | `diagnostics()`, `read_in_part()` | every anomaly the read recorded, and whether any of them means part of the file was not read |
+| `read_lost_content()` | whether the read may have lost or misplaced part of what the model draws: entities, definitions and placements, or the materials, layers and texture placement they use. `true` for a file cut short, and for a resync, a truncation, a fall back to the byte scan, a newer revision, an unresolved shared texture, materials linked by position, a definition id used twice, or a skipped record that stands for drawn content or whose class is not known. A loss in the document settings, styles, scenes or environments does not count. `read_in_part()` does not include this call: a fall back to the byte scan makes this one `true` and can leave `read_in_part()` `false`, and a skipped style does the reverse. A write does not restore what a read skipped, so check this before overwriting the file the model was read from |
 | `is_cut_short()` | whether the read of a stream file ran out of data, as it does for a file that ends before its records do ("Reading a model" has the caveats); `false` for an archive file and a model built in code |
 | `save_history()`, `features_used()` | an archive file's save entries; the post-2017 features in use |
 | `thumbnail()`, `preview()` | the model's two images, `Option<&[u8]>`, with `set_thumbnail` and `set_preview` |
@@ -493,6 +494,14 @@ which is what a build that has the property stores;
 `set_environment(None)` means the page does not save it, so do not
 call it to keep such a page.
 
+`hidden_entities()` and `active_section_planes()` give one entity for
+each persistent id the scene stores, and more than one entity can hold
+an id: a group and a guide point, for instance.
+`hidden_entity_persistent_ids()` and
+`active_section_plane_persistent_ids()` give the ids themselves, in the
+stored order, including an id that no entity holds. With them a caller
+can hide every holder of an id.
+
 `Model::set_current_style(record)` sets or removes the current-settings
 style record of an archive-container file: a name, a description and
 the modified flag. The name and the description are stored as given.
@@ -570,11 +579,14 @@ kind `UnsupportedRelease` that names the form.
 The **byte-scan fallback** is used only when both fail, for a damaged
 stream file or one of a version the grammar does not hold, and is
 recorded as a diagnostic. It reads less: no texts, dimensions or
-fonts, no scene id lists, and every persistent id 0. A model read this
-way is for reading. Written back, the definitions it found in the file
-are empty, because the fallback ties a definition to its geometry in a
-way the writers do not follow. A definition the reader made for geometry
-with no owner keeps its geometry.
+fonts, no scene id lists, and every persistent id 0 except on a
+placement the reader makes for geometry with no owner, which gets an id
+nothing else in the model has. A model read this way is for reading. A write of one read from a file of release 2017 or
+later is refused. From an earlier release it is written, and the
+definitions found in the file are written empty, because the fallback
+ties a definition to its geometry in a way the writers do not follow. A
+definition the reader made for geometry with no owner is written with
+its geometry.
 
 ### Build and change a model
 
@@ -1281,21 +1293,27 @@ file. On a
 stream-container file the diagnostics are resyncs, skipped records, filtered runs and
 fallback decisions.
 
-The byte-scan fallback can find vertices, edges or faces in a list that
-neither the model root nor any definition owns. The reader places them: a
-list with no key joins the model's own entities, and a list with a key
-gets a definition of its own (`Component#1` and so on), placed once in the
-model at identity unless the file already names that key. A definition made
-this way whose key only unreached placements name may have no placement
-reachable from the root. The position and the name are the reader's, not the
-file's. Such a read adds one
+The byte-scan fallback can find vertices, edges or faces in an entity
+list that neither the model root nor any definition owns. The reader
+places them. A list stored outside any definition joins the model's own
+entities. A list stored as a definition's gets a definition of its own
+(`Component#1` and so on), placed once in the model at the origin with
+no rotation or scale, unless a placement the fallback found already
+names it. The position and the name are the reader's: the transform and
+the name the file gave that geometry are lost. Where the only placements
+that name such a definition are ones the read did not reach, the
+definition can have no placement reachable from the model root.
+
+A read that places geometry adds one
 `Skipped { class: "geometry with no owner, placed by the reader" }`, whose
 `at` is where the first of those lists starts and whose `bytes` is the
 length of all of them together. It makes `read_in_part()` true, and the
 `ReadInPart` note of a write says that the geometry is written where the
-reader placed it. A byte-scan read of release 17 on is refused for
-writing. A model built in code never has the diagnostic, and one loaded
-from JSON has it only where its read did.
+reader placed it. A byte-scan read that places nothing has no such
+diagnostic: `ContinuousFallback` is the one diagnostic every byte-scan
+read holds, and it does not make `read_in_part()` true. A model built in
+code never has the `Skipped`, and one loaded from JSON has it only where
+its read did.
 
 Some records and fields have the same value in every file SketchUp was
 seen to write, and the writers write that value as a constant. A file
@@ -1306,10 +1324,10 @@ differ. An `UnusualValue` does not make `Model::read_in_part()` true.
 The attribute dictionaries of a layer color's material and a watermark
 record's background byte that disagrees with its place in the list are
 two such values: each is kept and reported this way.
-A 2021+ file that gives two definitions one id is reported this way too,
-with the class `definition id used twice`: each definition is read with
-its own entities, references to the id mean the first, and a write gives
-the later one an id of its own.
+A 2021+ file that gives two definitions the same id is reported this way
+too, with the class `definition id used twice`. Each definition is read
+with its own entities, every reference to the id means the first of
+them, and a write gives each later one an id of its own.
 Some constants are not kept: one that names another object, one that
 follows from a value the model holds, the type and the texture flag of a
 layer's textured material, a string that is not valid UTF-16, and the

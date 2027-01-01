@@ -7506,6 +7506,20 @@ pub unsafe extern "C" fn skpwright_model_read_in_part(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn skpwright_model_read_lost_content(
+    m: *const SkpwrightModel,
+    out: *mut bool,
+) -> c_int {
+    call(|| {
+        clear(out);
+        let model = model_ref(m)?;
+        let value = model.read_lost_content();
+        put(out, value);
+        Ok(())
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn skpwright_model_read_with(
     path: *const c_char,
     options: *const c_char,
@@ -10920,6 +10934,27 @@ pub unsafe extern "C" fn skpwright_scene_properties_visible_layers(out: *mut u32
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn skpwright_scene_active_section_plane_persistent_ids(
+    m: *const SkpwrightModel,
+    id: skpwright_scene_id_t,
+    out: *mut *mut u32,
+    out_count: *mut usize,
+) -> c_int {
+    call(|| {
+        clear(out);
+        clear(out_count);
+        let id: skpwright::SceneId = id.into();
+        let model = model_ref(m)?;
+        let value = model
+            .scene(id)
+            .ok_or_else(|| Failure::gone(id))?
+            .active_section_plane_persistent_ids();
+        put_list(out, out_count, value.iter().copied().map(|v| Ok(v)))?;
+        Ok(())
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn skpwright_scene_active_section_planes(
     m: *const SkpwrightModel,
     id: skpwright_scene_id_t,
@@ -11032,6 +11067,27 @@ pub unsafe extern "C" fn skpwright_scene_hidden_entities(
             .ok_or_else(|| Failure::gone(id))?
             .hidden_entities();
         put_texts(out, out_count, value.into_iter().map(|v| v.to_string()));
+        Ok(())
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn skpwright_scene_hidden_entity_persistent_ids(
+    m: *const SkpwrightModel,
+    id: skpwright_scene_id_t,
+    out: *mut *mut u32,
+    out_count: *mut usize,
+) -> c_int {
+    call(|| {
+        clear(out);
+        clear(out_count);
+        let id: skpwright::SceneId = id.into();
+        let model = model_ref(m)?;
+        let value = model
+            .scene(id)
+            .ok_or_else(|| Failure::gone(id))?
+            .hidden_entity_persistent_ids();
+        put_list(out, out_count, value.iter().copied().map(|v| Ok(v)))?;
         Ok(())
     })
 }

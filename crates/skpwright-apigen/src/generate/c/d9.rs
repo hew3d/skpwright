@@ -194,6 +194,11 @@ impl<'s> Gen<'_, 's> {
                     "id_text" | "release" | "string" => {
                         ("char *".to_string(), "t_string($, v[k]);".to_string(), true)
                     }
+                    "number" => (
+                        super::plain(self.api, Rule::Number, of)?.0,
+                        self.say_one("$", Rule::Number, of, "v[k]")?,
+                        false,
+                    ),
                     other => return Err(format!("a list of {other} is not read")),
                 };
                 r.decls = format!("{c} *v = NULL;\nsize_t count = 0;\n");

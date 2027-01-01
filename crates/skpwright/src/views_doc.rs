@@ -770,6 +770,26 @@ impl<'a> SceneRef<'a> {
         .collect()
     }
 
+    /// The persistent ids the scene stores for the entities it hides, in
+    /// the stored order, including an id that no entity holds.
+    ///
+    /// [`hidden_entities`](Self::hidden_entities) gives one entity for each
+    /// id. More than one entity can hold an id, a group and a guide point
+    /// for instance, and with these ids a caller can hide every holder.
+    pub fn hidden_entity_persistent_ids(&self) -> &'a [u32] {
+        &self.scene.hidden_entities
+    }
+
+    /// The persistent ids the scene stores for its active section planes,
+    /// in the stored order, including an id that no entity holds.
+    ///
+    /// [`active_section_planes`](Self::active_section_planes) gives a plane
+    /// for an id only where the one entity it resolves the id to is a
+    /// section plane.
+    pub fn active_section_plane_persistent_ids(&self) -> &'a [u32] {
+        &self.scene.active_section_planes
+    }
+
     /// The layers the scene hides.
     pub fn hidden_layers(&self) -> Vec<LayerId> {
         let held = self.scene.hidden_layers.iter();

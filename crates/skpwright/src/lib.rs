@@ -108,6 +108,7 @@ mod revision;
 mod rows;
 mod settings;
 mod sip;
+mod skipped_classes;
 mod stream_ar;
 mod stream_build;
 mod stream_constants;

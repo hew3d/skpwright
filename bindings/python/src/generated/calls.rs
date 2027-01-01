@@ -2095,6 +2095,17 @@ impl Model {
             Ok(py_object(__py, __value)?)
         })
     }
+    #[doc = "Whether the read may have lost or misplaced part of what the model draws: entities, definitions and placements, or the materials, layers and texture placement they use. A write does not restore what a read skipped, so check this before overwriting the file the model was read from. `read_in_part` does not include it: either can be `true` while the other is `false`."]
+    #[pyo3(name = "read_lost_content", signature = ())]
+    fn call_read_lost_content(__slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
+        let __py = __slf.py();
+        call(__py, || {
+            let __cell = __slf.try_borrow()?;
+            let __model = &__cell.model;
+            let __value = __model.read_lost_content();
+            Ok(py_object(__py, __value)?)
+        })
+    }
     #[doc = "`read` within the limits of `options`. The file's length counts against the memory limit, and a longer file is not read."]
     #[staticmethod]
     #[pyo3(name = "read_with", signature = (path, options=None))]
@@ -9314,6 +9325,27 @@ impl EntityScene {
             Ok(__py.None())
         })
     }
+    #[doc = "The persistent ids the scene stores for its active section planes, in the stored order, including an id that no entity holds."]
+    #[pyo3(name = "active_section_plane_persistent_ids", signature = ())]
+    fn call_active_section_plane_persistent_ids(&self, __py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let __own = self;
+        call(__py, || {
+            let __cell = __own.model.bind(__py).try_borrow()?;
+            let __model = &__cell.model;
+            let __id = __own.id;
+            let __value = __model
+                .scene(__id)
+                .ok_or_else(|| Failure::gone(__id))?
+                .active_section_plane_persistent_ids();
+            Ok(py_list(
+                __py,
+                __value
+                    .iter()
+                    .copied()
+                    .map(|v| -> Result<_, Fail> { Ok(py_object(__py, v)?) }),
+            )?)
+        })
+    }
     #[doc = "The section planes that are active on the scene: for each stored persistent id, the entity it names as in `hidden_entities`, where that is a section plane. An id that names an entity of another kind names no plane, as a write keeps it on that entity."]
     #[pyo3(name = "active_section_planes", signature = ())]
     fn call_active_section_planes(&self, __py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -9420,6 +9452,27 @@ impl EntityScene {
                 __value
                     .into_iter()
                     .map(|v| -> Result<_, Fail> { Ok(py_text(__py, &v.to_string())) }),
+            )?)
+        })
+    }
+    #[doc = "The persistent ids the scene stores for the entities it hides, in the stored order, including an id that no entity holds."]
+    #[pyo3(name = "hidden_entity_persistent_ids", signature = ())]
+    fn call_hidden_entity_persistent_ids(&self, __py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let __own = self;
+        call(__py, || {
+            let __cell = __own.model.bind(__py).try_borrow()?;
+            let __model = &__cell.model;
+            let __id = __own.id;
+            let __value = __model
+                .scene(__id)
+                .ok_or_else(|| Failure::gone(__id))?
+                .hidden_entity_persistent_ids();
+            Ok(py_list(
+                __py,
+                __value
+                    .iter()
+                    .copied()
+                    .map(|v| -> Result<_, Fail> { Ok(py_object(__py, v)?) }),
             )?)
         })
     }

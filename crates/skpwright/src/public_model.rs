@@ -22,6 +22,10 @@ use crate::{
     WriteEnv, WriteOptions, Written,
 };
 
+/// The class of the [`Diagnostic::UnusualValue`] for a definition id that two
+/// definitions of a file hold: placements of the second draw the first.
+pub(crate) const REPEATED_DEFINITION_ID: &str = "definition id used twice";
+
 /// A SketchUp model: what was read from a `.skp` file, or one built by a
 /// program to be written.
 #[derive(Debug, Clone)]
@@ -143,11 +147,12 @@ impl Model {
 
     /// [`parse`](Self::parse) the file at `path`.
     ///
-    /// A file read by the byte-scan fallback
-    /// ([`Diagnostic::ContinuousFallback`] with definitions) gives the
-    /// definitions it found in the file no map index: a file written from
-    /// the model holds them empty. One the reader made for geometry with
-    /// no owner is written with that geometry.
+    /// A read by the byte-scan fallback
+    /// ([`Diagnostic::ContinuousFallback`]) gives the definitions it finds
+    /// in the file no map index, so a file written from the model holds
+    /// them empty. A definition the reader made for geometry with no owner
+    /// is written with that geometry. A write is refused when the file is
+    /// of release 2017 or later.
     pub fn read(path: impl AsRef<Path>) -> Result<Model, Error> {
         Self::read_with(path, &ReadOptions::new())
     }
@@ -326,6 +331,37 @@ impl Model {
     /// shared texture.
     pub fn read_in_part(&self) -> bool {
         self.raw.read_in_part_diagnostics() > 0
+    }
+
+    /// Whether the read may have lost or misplaced part of what the model
+    /// draws: entities, definitions and placements, or the materials, layers
+    /// and texture placement they use. A write does not restore what a read
+    /// skipped, so check this before overwriting the file the model was read
+    /// from. [`read_in_part`](Self::read_in_part) does not include it: either
+    /// can be `true` while the other is `false`.
+    ///
+    /// It is `true` for a file [cut short](Self::is_cut_short), and where the
+    /// diagnostics hold a resync, a truncation, a fall back to the byte scan,
+    /// a newer revision, an unresolved shared texture, materials linked by
+    /// position, a definition id used twice, or a skipped record that stands
+    /// for drawn content or whose class is not known.
+    ///
+    /// A loss in the document settings, styles, scenes or environments does
+    /// not count here and does in `read_in_part`. A fall back to the byte
+    /// scan counts here and not there.
+    pub fn read_lost_content(&self) -> bool {
+        self.is_cut_short()
+            || self.raw.diagnostics.iter().any(|d| match d {
+                Diagnostic::Resync { .. }
+                | Diagnostic::Truncated { .. }
+                | Diagnostic::ContinuousFallback { .. }
+                | Diagnostic::NewerRevision { .. }
+                | Diagnostic::UnresolvedSharedTexture { .. }
+                | Diagnostic::MaterialLinkFallback { .. } => true,
+                Diagnostic::UnusualValue { class, .. } => class == REPEATED_DEFINITION_ID,
+                Diagnostic::Skipped { class, .. } => crate::skipped_classes::is_geometry(class),
+                _ => false,
+            })
     }
 
     /// The save history of an archive-container file, oldest first; empty

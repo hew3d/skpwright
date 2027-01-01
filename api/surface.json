@@ -7811,6 +7811,16 @@
      "role": "getter",
      "signature": "fn read_in_part(&self) -> bool"
     },
+    "read_lost_content": {
+     "call": true,
+     "doc": "Whether the read may have lost or misplaced part of what the model draws: entities, definitions and placements, or the materials, layers and texture placement they use. A write does not restore what a read skipped, so check this before overwriting the file the model was read from. `read_in_part` does not include it: either can be `true` while the other is `false`.",
+     "json": {"none":"worked out from the diagnostics"},
+     "names": {"c":"skpwright_model_read_lost_content","js":"readLostContent","python":"read_lost_content"},
+     "receiver": "ref",
+     "returns": {"rule":"bool","type":{"class":"bool"}},
+     "role": "getter",
+     "signature": "fn read_lost_content(&self) -> bool"
+    },
     "read_with": {
      "args": [
       {"name":"path","rule":"path","type":{"class":"path"}},
@@ -12154,6 +12164,23 @@
    "doc": "A scene.",
    "kind": "scene",
    "methods": {
+    "active_section_plane_persistent_ids": {
+     "call": true,
+     "doc": "The persistent ids the scene stores for its active section planes, in the stored order, including an id that no entity holds.",
+     "json": {"none":"the document names the section planes, not the stored ids"},
+     "names": {
+      "c": "skpwright_scene_active_section_plane_persistent_ids",
+      "js": "activeSectionPlanePersistentIds",
+      "python": "active_section_plane_persistent_ids"
+     },
+     "receiver": "ref",
+     "returns": {
+      "rule": "list",
+      "type": {"class":"list","form":"slice","item":{"class":"number","name":"u32"},"ref":true}
+     },
+     "role": "getter",
+     "signature": "fn active_section_plane_persistent_ids(&self) -> &[u32]"
+    },
     "active_section_planes": {
      "call": true,
      "doc": "The section planes that are active on the scene: for each stored persistent id, the entity it names as in `hidden_entities`, where that is a section plane. An id that names an entity of another kind names no plane, as a write keeps it on that entity.",
@@ -12224,6 +12251,23 @@
      "returns": {"rule":"list","type":{"class":"list","form":"vec","item":{"class":"id_text","name":"EntityId"}}},
      "role": "getter",
      "signature": "fn hidden_entities(&self) -> Vec<EntityId>"
+    },
+    "hidden_entity_persistent_ids": {
+     "call": true,
+     "doc": "The persistent ids the scene stores for the entities it hides, in the stored order, including an id that no entity holds.",
+     "json": {"none":"the document names the entities, not the stored ids"},
+     "names": {
+      "c": "skpwright_scene_hidden_entity_persistent_ids",
+      "js": "hiddenEntityPersistentIds",
+      "python": "hidden_entity_persistent_ids"
+     },
+     "receiver": "ref",
+     "returns": {
+      "rule": "list",
+      "type": {"class":"list","form":"slice","item":{"class":"number","name":"u32"},"ref":true}
+     },
+     "role": "getter",
+     "signature": "fn hidden_entity_persistent_ids(&self) -> &[u32]"
     },
     "hidden_layers": {
      "call": true,

@@ -2035,6 +2035,13 @@ int skpwright_model_read(const char *path, skpwright_model **out);
  * tree, an unread value, a newer revision or an unresolved shared texture. */
 int skpwright_model_read_in_part(const skpwright_model *m, bool *out);
 
+/* Whether the read may have lost or misplaced part of what the model draws:
+ * entities, definitions and placements, or the materials, layers and texture
+ * placement they use. A write does not restore what a read skipped, so check
+ * this before overwriting the file the model was read from. `read_in_part`
+ * does not include it: either can be `true` while the other is `false`. */
+int skpwright_model_read_lost_content(const skpwright_model *m, bool *out);
+
 /* `read` within the limits of `options`. The file's length counts against the
  * memory limit, and a longer file is not read. */
 int skpwright_model_read_with(const char *path, const char *options,
@@ -2900,6 +2907,12 @@ int skpwright_scene_properties_style_and_fog(uint32_t *out);
 /* The visible layers. */
 int skpwright_scene_properties_visible_layers(uint32_t *out);
 
+/* The persistent ids the scene stores for its active section planes, in the
+ * stored order, including an id that no entity holds. */
+int skpwright_scene_active_section_plane_persistent_ids(
+    const skpwright_model *m, skpwright_scene_id_t id, uint32_t **out,
+    size_t *out_count);
+
 /* The section planes that are active on the scene: for each stored persistent
  * id, the entity it names as in `hidden_entities`, where that is a section
  * plane. An id that names an entity of another kind names no plane, as a write
@@ -2931,6 +2944,11 @@ int skpwright_scene_environment(const skpwright_model *m,
  * one a write keeps the id on. An id that only a vertex has names nothing. */
 int skpwright_scene_hidden_entities(const skpwright_model *m,
     skpwright_scene_id_t id, char ***out, size_t *out_count);
+
+/* The persistent ids the scene stores for the entities it hides, in the stored
+ * order, including an id that no entity holds. */
+int skpwright_scene_hidden_entity_persistent_ids(const skpwright_model *m,
+    skpwright_scene_id_t id, uint32_t **out, size_t *out_count);
 
 /* The layers the scene hides. */
 int skpwright_scene_hidden_layers(const skpwright_model *m,

@@ -439,6 +439,7 @@ Model::procedures unchecked post-2017
 Model::radial_dimension checked radial_dimension.kind
 Model::radial_dimensions checked radial_dimension.kind
 Model::read_in_part unchecked not a stored value
+Model::read_lost_content unchecked not a stored value
 Model::relationships unchecked not offered by the console
 Model::release unchecked container fact
 Model::render_hatch unchecked post-2017
@@ -654,11 +655,13 @@ SaveEntry::time unchecked container fact
 SceneProperties::0 unchecked container fact
 SceneProperties::has unchecked container fact
 SceneRef::active_section_planes unchecked not offered by the console
+SceneRef::active_section_plane_persistent_ids unchecked not offered by the console
 SceneRef::axes checked scene.axes
 SceneRef::camera checked scene.camera
 SceneRef::description checked scene.description
 SceneRef::environment unchecked post-2017
 SceneRef::hidden_entities checked scene.hidden_entities
+SceneRef::hidden_entity_persistent_ids unchecked not offered by the console
 SceneRef::hidden_layers checked scene.hidden_layers
 SceneRef::in_animation unchecked not offered by the console
 SceneRef::match_photo unchecked not offered by the console
