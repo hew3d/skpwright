@@ -1544,7 +1544,7 @@ impl Model {
 
     /// What a finding about something [`Owner`](crate::Owner) names is
     /// about; the model for what has no handle of its own.
-    fn subject_of(&self, owner: crate::Owner) -> Subject {
+    pub(crate) fn subject_of(&self, owner: crate::Owner) -> Subject {
         use crate::Owner as O;
         let t = &self.tables;
         let id = |table: &crate::tables::Table, at: usize| table.id(at);
@@ -1583,6 +1583,9 @@ impl Model {
             O::Polyline(run, at) => element(run, Elem::Polyline, at)
                 .map(|(within, n)| OwnerId::Polyline(crate::PolylineId { within, n })),
             O::Guide(at) => id(&t.guides, at).map(|n| OwnerId::Guide(crate::GuideId(n))),
+            O::LayerFolder(at) => {
+                id(&t.folders, at).map(|n| OwnerId::LayerFolder(crate::LayerFolderId(n)))
+            }
             O::Text(at) => id(&t.texts, at).map(|n| OwnerId::Text(crate::TextId(n))),
             O::Dimension(at) => {
                 id(&t.dimensions, at).map(|n| OwnerId::Dimension(crate::DimensionId(n)))

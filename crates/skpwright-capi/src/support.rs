@@ -61,7 +61,7 @@ pub(crate) unsafe fn model_ref<'a>(
 /// They last until `f` is done, because its arguments can point into them.
 ///
 /// A refused change leaves the texts, with two exceptions: one refused for
-/// [`ErrorKind::Limit`] may have given out persistent ids, and one that ends
+/// [`ErrorKind::Limit`] may have changed the model, and one that ends
 /// in [`ErrorKind::Internal`] may be half made. A panic can leave a change
 /// half made too, so that it frees them as well.
 ///

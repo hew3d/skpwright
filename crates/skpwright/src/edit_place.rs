@@ -330,7 +330,6 @@ impl Model {
         transform: Transform,
     ) -> Result<(DefinitionId, InstanceId), Error> {
         self.run_of_container(within)?;
-        self.check_pids(1)?;
         let own = self.names(Named::Definition).numbered("Group");
         let definition = self.push_definition(&own, DefinitionKind::Group)?;
         let instance = self.add_instance(within, definition, transform)?;

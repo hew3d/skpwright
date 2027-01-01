@@ -197,6 +197,9 @@ impl Model {
     pub fn to_bytes(&self, options: &WriteOptions) -> Result<Written, Error> {
         let found = crate::validate::gate(self, options)?;
         let mut written = self.raw.to_bytes(options)?;
+        if let Some(subject) = self.last_id_subject() {
+            crate::ids::name_renumbered(&mut written.notes, subject);
+        }
         written.notes.extend(found);
         Ok(written)
     }

@@ -4198,13 +4198,15 @@ impl Carried {
         self.opaque.entities.get(&(field, print, place))
     }
 
-    /// The persistent ids of the layers of definitions' own lists. No other
-    /// object gives one up for them, but none is given them anew.
+    /// The persistent ids of the layers of definitions' own lists, each its
+    /// own and its color material's. No other object gives one up for them,
+    /// but none is given them anew.
     pub(crate) fn definition_layer_ids(&self) -> impl Iterator<Item = u32> + '_ {
-        (self.opaque.owned.values()).filter_map(|k| match &k.value {
-            OpaqueValue::Layer(l) => l.layer.as_ref().map(|l| l.pre.pid),
+        let layers = (self.opaque.owned.values()).filter_map(|k| match &k.value {
+            OpaqueValue::Layer(l) => l.layer.as_ref(),
             _ => None,
-        })
+        });
+        layers.flat_map(|l| [l.pre.pid, l.pid2])
     }
 
     /// The edges without vertices carried.

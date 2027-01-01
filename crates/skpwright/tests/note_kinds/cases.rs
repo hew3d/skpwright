@@ -9,8 +9,9 @@ use skpwright::unstable::raw::{
 };
 use skpwright::unstable::{ArchiveDocument, ArchiveTarget, Build, Record, StreamDocument};
 use skpwright::{
-    Capability, CarriedFamily, Container, Diagnostic, Dictionary, Document, Feature, FindingKind,
-    Model, Note, NoteKind, Owner, OwnerId, Release, RenderingOptions, Subject, Value, WriteOptions,
+    Capability, CarriedFamily, Container, Diagnostic, Dictionary, Document, Entities, Feature,
+    FindingKind, Model, Note, NoteKind, Owner, OwnerId, Release, RenderingOptions, Subject, Value,
+    WriteOptions,
 };
 
 use super::common::{corpus_bytes, model as corpus};
@@ -654,6 +655,20 @@ fn plain_cases() -> Vec<Case> {
         unknown,
         Some(n(1)),
         Some(n(1)),
+    );
+    let m = with(|m| m.geometry[0].mesh.faces[0].pid = u32::MAX);
+    let model = handles(&m);
+    let lists = (model.definitions().map(Entities::Definition)).chain([Entities::Root]);
+    let face = (lists.flat_map(|l| model.faces(l)))
+        .find(|&f| model.face(f).expect("face").persistent_id() == u32::MAX)
+        .expect("the face");
+    let s = Subject::Owner(OwnerId::Face(face));
+    add(
+        K::RenumberedPersistentId,
+        "no persistent id can follow",
+        m,
+        Some(about(s)),
+        Some(about(s)),
     );
     add(
         K::ClassificationSchemas,

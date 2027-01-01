@@ -294,6 +294,10 @@ impl<'a> Node<'a> {
 
 /// Little-endian unsigned integer of the payload's width: ids are 1–3
 /// bytes, just wide enough for their value.
+/// A value wider than four bytes reads as absent. For an object's own id
+/// the caller reports what it then leaves out; a reference that wide is
+/// dropped with no report of its own, since the object it names has an id
+/// as wide and is reported.
 pub(crate) fn uint(r: Option<Rec<'_>>) -> Option<u32> {
     let b = r?.data;
     (b.len() <= 4).then(|| b.iter().rev().fold(0u32, |v, &x| (v << 8) | x as u32))
@@ -484,6 +488,17 @@ pub(crate) fn full_circle_end(start: f64, end: f64) -> f64 {
 pub(crate) fn entity_id(n: &Node<'_>) -> Result<u32, Error> {
     let e = n.need(ENTITY)?;
     uint(e.get(ENTITY_ID)).ok_or_else(|| err(e.at, "entity without an id"))
+}
+
+/// Whether an entity carries an id record that `entity_id` cannot read,
+/// because it is wider than four bytes. An entity with no id record is not
+/// this case. Call it when `entity_id` has failed.
+pub(crate) fn id_too_wide(n: &Node<'_>) -> bool {
+    n.node(ENTITY)
+        .ok()
+        .flatten()
+        .and_then(|e| e.get(ENTITY_ID))
+        .is_some()
 }
 
 /// The 0x07d0 header of a drawing element.

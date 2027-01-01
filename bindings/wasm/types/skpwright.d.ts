@@ -653,6 +653,7 @@ export type NoteKind =
   | { type: "carried_section_ignored" }
   | { type: "unread_records" }
   | { type: "unknown_image_format" }
+  | { type: "renumbered_persistent_id" }
   | { type: "unknown" };
 /** A copy of an anchor that `Anchor` does not describe. It can be read back and stored, not built. */
 export type OtherAnchor = Record<string, unknown>;
@@ -1495,7 +1496,7 @@ export class Model {
   layersVisible(entity: EntityId, path: InstanceId[]): boolean;
   /** The limits the model was read with; the default ones for a model made by `new`. */
   limits(): ReadOptions;
-  /** Give every entity a persistent id of its own, and return how many ids changed. Of the entities that share an id, the one a written file resolves it to keeps it. Whatever was hidden, attached or related by an id stays so. A vertex shares an id only with another vertex. Nothing more changes once the greatest id is in use. */
+  /** Give every entity a persistent id of its own, and return how many ids changed. Of the entities that share an id, the one a written file resolves it to keeps it. Whatever was hidden, attached or related by an id stays so. A vertex shares an id only with another vertex. */
   makePersistentIdsUnique(): number;
   /** The material of a handle. */
   material(id: MaterialId): Material | undefined;

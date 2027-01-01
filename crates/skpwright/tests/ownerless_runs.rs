@@ -12,9 +12,7 @@ use std::path::PathBuf;
 
 use skpwright::unstable::raw::{GeometryRun, RawModel};
 use skpwright::unstable::{ArchiveDocument, Record};
-use skpwright::{
-    DefinitionKind, Diagnostic, Entities, ErrorKind, Model, NoteKind, Release, WriteOptions,
-};
+use skpwright::{DefinitionKind, Diagnostic, Entities, Model, NoteKind, Release, WriteOptions};
 
 const KIND: &str = "geometry with no owner, placed by the reader";
 
@@ -571,7 +569,7 @@ fn a_definition_id_twice_at_the_top_of_the_range_reads_both() {
 }
 
 /// An id at the top of the range that one definition holds stays recorded
-/// when another id is repeated, and no write can number a new id past it.
+/// when another id is repeated, so a write gives it another and says so.
 #[test]
 fn a_single_id_at_the_top_of_the_range_is_kept_beside_a_repeated_one() {
     let top = |repeated: bool| {
@@ -585,10 +583,19 @@ fn a_single_id_at_the_top_of_the_range_is_kept_beside_a_repeated_one() {
     };
     for repeated in [false, true] {
         let m = Model::parse(&top(repeated)).unwrap();
-        match m.to_bytes(&WriteOptions::new().unchecked()) {
-            Ok(_) => panic!("repeated {repeated}: written"),
-            Err(e) => assert_eq!(e.kind(), ErrorKind::InvalidModel, "{repeated}: {e}"),
-        }
+        let written = m.to_bytes(&WriteOptions::new().unchecked()).unwrap();
+        assert!(
+            (written.notes.iter()).any(|n| n.kind() == NoteKind::RenumberedPersistentId),
+            "repeated {repeated}: {:?}",
+            written.notes
+        );
+        let back = Model::parse(&written.bytes).unwrap();
+        assert_eq!(faces(&back), faces(&m), "repeated {repeated}");
+        let raw = RawModel::parse(&written.bytes).unwrap();
+        assert!(
+            !raw.to_json().contains(&u32::MAX.to_string()),
+            "repeated {repeated}: the id is still stored"
+        );
     }
 }
 

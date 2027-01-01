@@ -1517,10 +1517,58 @@ fn a_style_rename_is_followed_by_scenes_and_the_current_style() {
     assert!(m.current_style().is_none());
 }
 
-/// H3: once the greatest persistent id is taken, whatever would need a new
-/// one is refused, and nothing of it is left behind.
+/// The persistent ids a model holds, of its entities and of the lists they
+/// are in, with the annotations.
+fn pids_held(m: &Model) -> Vec<u32> {
+    let r = m.as_raw();
+    let mut out = Vec::new();
+    for g in &r.geometry {
+        out.extend(g.mesh.vertex_pids.iter().copied());
+        out.extend(g.mesh.faces.iter().map(|x| x.pid));
+        out.extend(g.mesh.edges.iter().map(|x| x.pid));
+        out.extend(g.curves.iter().map(|x| x.pid));
+        out.extend(g.placed.iter().map(|x| x.pid));
+        out.extend(g.images.iter().map(|x| x.pid));
+        out.extend(g.sections.iter().map(|x| x.pid));
+        out.extend(g.guide_points.iter().map(|x| x.pid));
+        out.extend(g.polylines.iter().map(|x| x.pid));
+    }
+    out.extend(r.guides.iter().map(|x| x.pid));
+    out.extend(r.texts.iter().map(|x| x.pid));
+    out.extend(r.dimensions.iter().map(|x| x.pid));
+    out
+}
+
+/// The values of `a` that `b` does not hold, one for each.
+fn not_in(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut left = b.to_vec();
+    let mut out = Vec::new();
+    for &x in a {
+        match left.iter().position(|&y| y == x) {
+            Some(i) => {
+                left.swap_remove(i);
+            }
+            None => out.push(x),
+        }
+    }
+    out
+}
+
+/// After an add past the greatest id: the model is coherent, what it held
+/// is still held, and no new id is `u32::MAX`.
+#[track_caller]
+fn fresh(m: &Model, before: &[u32], what: &str) {
+    coherent(m);
+    let now = pids_held(m);
+    assert!(not_in(before, &now).is_empty(), "{what}: an id changed");
+    let new = not_in(&now, before);
+    assert!(!new.contains(&u32::MAX), "{what}: {new:?}");
+}
+
+/// H3: once the greatest persistent id is taken, whatever needs a new one
+/// takes a free id below it, never `u32::MAX`, and what is held keeps its id.
 #[test]
-fn nothing_is_added_once_the_greatest_id_is_taken() {
+fn an_add_past_the_greatest_id_takes_a_gap() {
     let root = Entities::Root;
     for left in [0, 1, 5] {
         let mut m = Model::new();
@@ -1539,64 +1587,57 @@ fn nothing_is_added_once_the_greatest_id_is_taken() {
             all.find(|&x| m.definition(x).unwrap().name() == n).unwrap()
         });
         let t = Transform::IDENTITY;
-        let sizes = |m: &Model| {
-            let r = m.as_raw();
-            let runs = r.geometry.iter().map(|g| {
-                let x = &g.mesh;
-                [
-                    x.vertices.len(),
-                    x.edges.len(),
-                    g.placed.len(),
-                    g.images.len(),
-                ]
-            });
-            let held: usize = runs.flatten().sum();
-            (r.definitions.len(), r.materials.len(), held)
-        };
-        let before = sizes(&m);
-        let limit = |m: &Model, what: &str, e: skpwright::Error| {
-            assert_eq!(e.kind(), ErrorKind::Limit, "{what}, {left} left");
-            assert_eq!(sizes(m), before, "{what}, {left} left");
-            coherent(m);
-        };
-        // More than five ids each.
-        let x = m.add_image(root, png(), [1.0, 1.0], t).unwrap_err();
-        limit(&m, "image", x);
-        if left != 0 {
-            continue;
-        }
+        let before = pids_held(&m);
+        m.add_image(root, png(), [1.0, 1.0], t).unwrap();
+        fresh(&m, &before, "image");
         let edge = m.edges(root).next().unwrap();
         let p = Anchor::Point([0.0; 3]);
-        let x = m.add_edge(root, [0.0; 3], [0.0, 5.0, 0.0]).unwrap_err();
-        limit(&m, "edge", x);
+        let before = pids_held(&m);
+        m.add_edge(root, [0.0; 3], [0.0, 5.0, 0.0]).unwrap();
+        fresh(&m, &before, "edge");
         let ring = [[0.0; 3], [10.0, 0.0, 0.0], [10.0, 9.0, 0.0]];
-        let x = m.add_face(root, &ring, &[]).unwrap_err();
-        limit(&m, "face", x);
-        let x = m.add_curve(root, &[edge], None).unwrap_err();
-        limit(&m, "curve", x);
-        let x = m.add_guide(root, [0.0; 3], [1.0, 0.0, 0.0], GuideData::default());
-        limit(&m, "guide", x.unwrap_err());
-        let x = m.add_guide_point(root, [0.0; 3]).unwrap_err();
-        limit(&m, "guide point", x);
-        let x = m.add_section_plane(root, [0.0, 0.0, 1.0, 0.0]).unwrap_err();
-        limit(&m, "section plane", x);
-        let x = m.add_polyline(root, &ring).unwrap_err();
-        limit(&m, "polyline", x);
-        let x = m.add_instance(root, d, t).unwrap_err();
-        limit(&m, "instance", x);
-        let x = m.add_group(root, "g", t).unwrap_err();
-        limit(&m, "group", x);
-        let x = m.add_text(root, "t", p.clone(), TextData::default());
-        limit(&m, "text", x.unwrap_err());
-        let x = m.add_dimension(root, p.clone(), p, DimensionData::default());
-        limit(&m, "dimension", x.unwrap_err());
-        let x = m.add_snap(None, SnapData::default()).unwrap_err();
-        limit(&m, "snap", x);
+        let before = pids_held(&m);
+        m.add_face(root, &ring, &[]).unwrap();
+        fresh(&m, &before, "face");
+        let before = pids_held(&m);
+        m.add_curve(root, &[edge], None).unwrap();
+        fresh(&m, &before, "curve");
+        let before = pids_held(&m);
+        m.add_guide(root, [0.0; 3], [1.0, 0.0, 0.0], GuideData::default())
+            .unwrap();
+        fresh(&m, &before, "guide");
+        let before = pids_held(&m);
+        m.add_guide_point(root, [0.0; 3]).unwrap();
+        fresh(&m, &before, "guide point");
+        let before = pids_held(&m);
+        m.add_section_plane(root, [0.0, 0.0, 1.0, 0.0]).unwrap();
+        fresh(&m, &before, "section plane");
+        let before = pids_held(&m);
+        m.add_polyline(root, &ring).unwrap();
+        fresh(&m, &before, "polyline");
+        let before = pids_held(&m);
+        m.add_instance(root, d, t).unwrap();
+        fresh(&m, &before, "instance");
+        let before = pids_held(&m);
+        m.add_group(root, "g", t).unwrap();
+        fresh(&m, &before, "group");
+        let before = pids_held(&m);
+        m.add_text(root, "t", p.clone(), TextData::default())
+            .unwrap();
+        fresh(&m, &before, "text");
+        let before = pids_held(&m);
+        m.add_dimension(root, p.clone(), p, DimensionData::default())
+            .unwrap();
+        fresh(&m, &before, "dimension");
+        let before = pids_held(&m);
+        m.add_snap(None, SnapData::default()).unwrap();
+        fresh(&m, &before, "snap");
         let mut data = ProcedureData::default();
         data.results = vec![ProcedureResult::default()];
         data.results[0].definition = Some(e);
-        let x = m.add_procedure(d, data).unwrap_err();
-        limit(&m, "procedure", x);
+        let before = pids_held(&m);
+        m.add_procedure(d, data).unwrap();
+        fresh(&m, &before, "procedure");
         // One that needs no id is still made, and one that is there given.
         assert_eq!(m.add_edge(root, [0.0; 3], [10.0, 0.0, 0.0]).unwrap(), edge);
         m.add_definition("F", DefinitionKind::Component).unwrap();

@@ -1461,9 +1461,6 @@ impl Model {
         // An id another entity has too, anywhere, can name the other once
         // the image is elsewhere.
         let shared = self.pid_shared(pid);
-        if shared {
-            self.check_pids(1)?;
-        }
         let target = self.ensure_run(to)?;
         if shared {
             self.part_hidden_pid(id.into())?;

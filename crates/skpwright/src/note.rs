@@ -325,6 +325,10 @@ note_kinds! {
     UnreadRecords: "records that were not read",
     /// Images whose first bytes tell no known format, written as JPEGs.
     UnknownImageFormat: "images of an unknown format, written as JPEGs",
+    /// What holds the persistent id `u32::MAX`, written with another id:
+    /// no file is written with `u32::MAX`, since no id can follow it. The
+    /// model keeps its id.
+    RenumberedPersistentId: "a persistent id written as another",
 }
 
 /// The kinds of [`NoteKind::ALL`].
@@ -392,7 +396,7 @@ mod note_kind_tests {
         );
         let distinct: HashSet<NoteKind> = NoteKind::ALL.iter().copied().collect();
         assert_eq!(distinct.len(), NoteKind::ALL.len());
-        assert_eq!(PLAIN.len(), 59);
+        assert_eq!(PLAIN.len(), 60);
         for kind in NoteKind::ALL {
             assert!(!kind.describe().is_empty());
             assert!(!kind.describe().ends_with('.'));

@@ -6,7 +6,7 @@
 use std::ffi::{c_char, CStr, CString};
 use std::ptr::{null, null_mut};
 
-use skpwright::{Entities, ErrorKind, Model};
+use skpwright::{ErrorKind, Model};
 
 use crate::generated::calls::*;
 use crate::generated::values::Failure;
@@ -71,30 +71,27 @@ fn a_change_ends_the_texts() {
     }
 }
 
-/// A call refused for want of persistent ids may have given some out, so the
-/// texts made before it no longer describe the model.
+/// A call refused for `Limit` ends the texts made before it, whatever it may
+/// have changed. No id runs out now, so the refusal is a material slot: a
+/// model with all 65,535 in use refuses a new material.
 #[test]
-fn a_call_that_runs_out_of_ids_leaves_no_old_text() {
-    let mut model = corpus_box();
-    let scene = model.add_scene("Hiding").unwrap();
-    let edges: Vec<_> = model.edges(Entities::Root).take(2).collect();
-    let mut raw = model.as_raw().clone();
-    let run = raw.geometry.iter_mut().find(|r| r.def_index.is_none());
-    let run = &mut run.unwrap().mesh;
-    (run.edges[0].pid, run.edges[1].pid) = (0, 0);
-    run.edges[2].pid = u32::MAX - 1;
+fn a_call_that_runs_out_of_slots_leaves_no_old_text() {
+    let mut raw = corpus_box().as_raw().clone();
+    raw.material_links = (1..=u16::MAX).map(|slot| (slot, 0)).collect();
     let model = Model::from_raw(raw);
-    let names: Vec<_> = (edges.iter())
-        .map(|e| CString::new(e.to_string()).unwrap())
-        .collect();
-    let names: Vec<_> = names.iter().map(|n| n.as_ptr()).collect();
+    let red = c"{\"r\":200,\"g\":30,\"b\":20,\"a\":255}";
     unsafe {
         let m = new_handle(model);
         let before = CStr::from_ptr(texts(m)[0]).to_owned();
-        let code = skpwright_scene_set_hidden_entities(m, scene.into(), names.as_ptr(), 2);
+        let mut out = skpwright_material_id_t { n: 0 };
+        let code = skpwright_model_add_material(m, c"Glass".as_ptr(), red.as_ptr(), &mut out);
         refused(code, ErrorKind::Limit);
+        assert_eq!(held(m), [null(); 2]);
         let now = CString::new((*m).model.to_json()).unwrap();
-        assert!(now != before, "the call gave out an id");
+        assert!(
+            now.as_bytes() == before.as_bytes(),
+            "the call changed the model"
+        );
         assert!(CStr::from_ptr(skpwright_model_json(m)) == now.as_c_str());
         skpwright_free(m);
     }

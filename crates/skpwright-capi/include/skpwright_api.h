@@ -316,9 +316,8 @@ typedef enum skpwright_error_kind_t {
     /* A length or count exceeds what the format holds, or a read passed the work
      * or memory limit of its `ReadOptions`, which the message names. A read so
      * refused gives nothing partial. `Document::model` is a read and can be
-     * refused so. A call that is refused for want of persistent ids may have used
-     * some. A write is refused so where the file would repeat a value that many
-     * things share, such as a long name, past 256 MiB. */
+     * refused so. A write is refused so where the file would repeat a value that
+     * many things share, such as a long name, past 256 MiB. */
     SKPWRIGHT_ERROR_KIND_LIMIT = 5,
     /* The model cannot be written. */
     SKPWRIGHT_ERROR_KIND_INVALID_MODEL = 6,
@@ -1949,8 +1948,7 @@ int skpwright_model_limits(const skpwright_model *m, char **out);
 /* Give every entity a persistent id of its own, and return how many ids
  * changed. Of the entities that share an id, the one a written file resolves
  * it to keeps it. Whatever was hidden, attached or related by an id stays so.
- * A vertex shares an id only with another vertex. Nothing more changes once
- * the greatest id is in use. */
+ * A vertex shares an id only with another vertex. */
 int skpwright_model_make_persistent_ids_unique(skpwright_model *m,
     size_t *out);
 

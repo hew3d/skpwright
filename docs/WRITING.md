@@ -326,7 +326,16 @@ keeps its persistent id (so scene references written from the model
 still name it); materials, layers, fonts, styles, scenes, watermarks,
 line styles, definition containers and vertices without an id are
 numbered after the highest persistent id, each id written as narrow as
-its value (§16.2), with `0x01f5` past the last. A stream-container file
+its value (§16.2), with `0x01f5` past the last. When the next id would be `u32::MAX`, in either container, new ids come
+from the ids below the highest that nothing in the model holds or names,
+and the file's next id stays one past the highest id written. The ids
+the model holds are written unchanged. No file is written with the id
+`u32::MAX`, since no id can follow it: at a release that stores ids,
+whatever holds it is written with a free id, every reference to it in
+the file is written with that id, and the write gives a
+`RenumberedPersistentId` note. In a stream-container file a definition
+that shares `u32::MAX` with another holder is written without an id.
+The model in memory keeps `u32::MAX`. A stream-container file
 can reuse a persistent id inside definitions: where ids collide, the
 model's own entity is the one scene references and anchors resolve to,
 vertices never satisfy a scene reference, and instance paths resolve
@@ -1364,7 +1373,8 @@ oracle.
   are optional; `meta/meta.dat` and the two `meta/` thumbnails written by
   Skpwright are accepted.
 - Ids need only be unique; Skpwright keeps persistent ids and numbers the
-  rest after them.
+  rest after them, or from the free ids below the highest once the next
+  would be `u32::MAX`.
 - A loop that is as read is written with its uses as read. Any other
   loop is written with uses derived from its ring, which chain: use *k*
   names the edge from ring[k−1] to ring[k]. A face read with a loop that

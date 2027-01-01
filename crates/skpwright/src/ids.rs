@@ -18,7 +18,9 @@ use std::collections::{HashMap, HashSet};
 use crate::carried::{watermark_print, Print};
 use crate::settings::Anchor;
 use crate::stream_build::definition_order;
-use crate::{Entities, EntityId, Error, Model, Owner, OwnerId, RawModel, Watermark};
+use crate::{
+    Entities, EntityId, Error, Model, Note, NoteKind, Owner, OwnerId, RawModel, Subject, Watermark,
+};
 
 /// The persistent ids of the objects that are not entities: materials,
 /// layers and their color materials, saved styles, scenes, component
@@ -263,6 +265,33 @@ impl<'m> Claims<'m> {
     }
 }
 
+/// The ids below the greatest that nothing holds, for a new object when
+/// counting past the greatest would leave the 32-bit range. `u32::MAX` is
+/// not among them.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Gaps {
+    /// No id up to this one is looked at again.
+    last: u32,
+    /// What the model holds, found when the first gap is needed.
+    held: Option<HashSet<u32>>,
+}
+
+impl Gaps {
+    /// The lowest id not given yet that is in neither what `held` finds nor
+    /// what `taken` says. None only when all 32-bit ids are in use.
+    pub(crate) fn take(
+        &mut self,
+        held: impl FnOnce() -> HashSet<u32>,
+        taken: impl Fn(u32) -> bool,
+    ) -> Option<u32> {
+        let held = self.held.get_or_insert_with(held);
+        let mut free = self.last.saturating_add(1)..u32::MAX;
+        let id = free.find(|&id| !held.contains(&id) && !taken(id))?;
+        self.last = id;
+        Some(id)
+    }
+}
+
 /// The persistent ids of a model's entities.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Pids {
@@ -271,6 +300,7 @@ pub(crate) struct Pids {
     /// entities that are not vertices, then of the vertices. The two are
     /// apart: a vertex and another entity with one id do not share it.
     held: [HashMap<u32, u32>; 2],
+    gaps: Gaps,
 }
 
 /// Every id an entity of the model that is not a vertex holds as its own,
@@ -411,6 +441,47 @@ struct Written {
     unlisted: Option<HashSet<u32>>,
 }
 
+/// Every id the model holds, of an entity or of any other object, and every
+/// id that names an entity: what a gap id is apart from.
+pub(crate) fn held_pids(m: &RawModel) -> HashSet<u32> {
+    (m.entity_pids())
+        .chain(m.object_ids.all())
+        .chain(m.carried.endless_edges().map(|e| e.pid))
+        .chain(m.carried.definition_layer_ids())
+        .chain(named_ids(m))
+        .collect()
+}
+
+/// The note of a write, to a file that stores ids, of a model that holds
+/// `u32::MAX`, which the writers give another id. Its subject is the handle
+/// of a model made from `model`; a [`Model`] written gives its own
+/// ([`name_renumbered`]).
+pub(crate) fn renumbered_note(model: &RawModel) -> Option<Note> {
+    if model.max_pid() != u32::MAX {
+        return None;
+    }
+    let note = Note::new(
+        NoteKind::RenumberedPersistentId,
+        format!(
+            "no persistent id can follow {}, so what holds it is written with another",
+            u32::MAX
+        ),
+    );
+    Some(match Model::from_raw(model.clone()).last_id_subject() {
+        Some(subject) => note.about(subject),
+        None => note,
+    })
+}
+
+/// Give the note of a renumbered id among `notes` the caller's `subject`.
+pub(crate) fn name_renumbered(notes: &mut [Note], subject: Subject) {
+    for note in notes {
+        if note.kind() == NoteKind::RenumberedPersistentId {
+            *note = note.clone().about(subject);
+        }
+    }
+}
+
 fn missing() -> Error {
     Error::no_such_entity("the entity is not in the model".into())
 }
@@ -430,10 +501,11 @@ fn count(m: &RawModel) -> Pids {
             *n = n.saturating_add(1);
         }
     }
-    // A new entity takes no id of an object that is not one, nor of an edge
-    // the model does not list.
-    let endless = m.carried.endless_edges().map(|e| e.pid).max();
-    pids.greatest = (pids.greatest.max(m.object_ids.max())).max(endless.unwrap_or(0));
+    // A new entity takes no id of an object that is not one, nor of what the
+    // model does not list.
+    let endless = m.carried.endless_edges().map(|e| e.pid);
+    let unlisted = endless.chain(m.carried.definition_layer_ids()).max();
+    pids.greatest = (pids.greatest.max(m.object_ids.max())).max(unlisted.unwrap_or(0));
     pids
 }
 
@@ -449,28 +521,67 @@ impl Model {
         self.tables.pids = None;
     }
 
-    /// The id of a new entity, one more than the greatest in the model; the
+    /// What holds the id `u32::MAX`, where exactly one thing does and it
+    /// has a handle.
+    pub(crate) fn last_id_subject(&self) -> Option<Subject> {
+        let m = &*self.raw;
+        let ids = &m.object_ids;
+        fn last(
+            list: &[(usize, u32)],
+            kind: fn(usize) -> Owner,
+        ) -> impl Iterator<Item = Owner> + '_ {
+            let held = list.iter().filter(|x| x.1 == u32::MAX);
+            held.map(move |x| kind(x.0))
+        }
+        // A snap or a procedure's result has no handle, so it never names
+        // the subject and does not stop a face from being it.
+        let entities = holders(m)
+            .filter(|h| h.pid(m) == Some(u32::MAX))
+            .filter_map(|h| match h {
+                Holder::Entity(owner) => Some(owner),
+                Holder::Snap(_) | Holder::Result(..) => None,
+            });
+        let layers = (ids.layers.iter()).filter(|x| x.1.contains(&u32::MAX));
+        let mut found = entities
+            .chain(last(&ids.layer_folders, Owner::LayerFolder))
+            .chain(last(&ids.materials, Owner::Material))
+            .chain(layers.map(|x| Owner::Layer(x.0)))
+            .chain(last(&ids.styles, Owner::Style))
+            .chain(last(&ids.scenes, Owner::Scene))
+            .chain(last(&ids.definitions, Owner::Definition))
+            .chain(last(&ids.hatch_patterns, Owner::HatchPattern));
+        let (first, second) = (found.next(), found.next());
+        match (first, second) {
+            (Some(owner), None) => Some(self.subject_of(owner)),
+            _ => None,
+        }
+    }
+
+    /// The id of a new entity, one more than the greatest in the model, or,
+    /// when that leaves no id below `u32::MAX`, one that nothing holds; the
     /// caller gives it to exactly one entity.
     pub(crate) fn next_pid(&mut self) -> Result<u32, Error> {
-        let pids = self.pids();
-        let id = pids.greatest.checked_add(1).ok_or_else(no_pid_left)?;
-        pids.greatest = id;
+        let raw = &self.raw;
+        let pids = self.tables.pids.get_or_insert_with(|| count(raw));
+        let above = pids.greatest.checked_add(1).filter(|&id| id < u32::MAX);
+        let id = match above {
+            Some(id) => {
+                pids.greatest = id;
+                id
+            }
+            None => {
+                let held = &pids.held;
+                let taken = |id| held.iter().any(|h| h.contains_key(&id));
+                let gap = pids.gaps.take(|| held_pids(raw), taken);
+                gap.ok_or_else(no_pid_left)?
+            }
+        };
         // Which of the two the entity is in does not matter: no other
         // entity gets the id.
         for held in &mut pids.held {
             held.insert(id, 1);
         }
         Ok(id)
-    }
-
-    /// `Limit` unless `n` new entities can get ids, for a call that changes
-    /// the model before it asks for the last of them.
-    pub(crate) fn check_pids(&mut self, n: u32) -> Result<(), Error> {
-        let left = u32::MAX.saturating_sub(self.pids().greatest);
-        if left < n {
-            return Err(no_pid_left());
-        }
-        Ok(())
     }
 
     /// The id of an entity, to be referred to by: one that is 0 or that
@@ -666,7 +777,7 @@ impl Model {
     /// ids changed. Of the entities that share an id, the one a written
     /// file resolves it to keeps it. Whatever was hidden, attached or
     /// related by an id stays so. A vertex shares an id only with another
-    /// vertex. Nothing more changes once the greatest id is in use.
+    /// vertex.
     pub fn make_persistent_ids_unique(&mut self) -> usize {
         // The fingerprints of carried values are taken anew once, at the end.
         self.carry(|m| m.carry_loops(Model::renew_pids))
@@ -1181,6 +1292,35 @@ mod tests {
             assert_ne!(given, taken, "{name}");
             assert_eq!(ids.map.get(&taken), Some(&given), "{name}");
         }
+    }
+
+    /// An object that is not an entity and holds `u32::MAX` is written
+    /// with another id, as an entity is, and the note is about it.
+    #[test]
+    fn an_object_holding_the_last_id_is_written_with_another() {
+        let mut m = Model::from_raw(RawModel::parse(&corpus("2017/box.skp")).unwrap());
+        m.add_material("Last", crate::Color::new(1, 2, 3, 255))
+            .unwrap();
+        let material = m.materials().next().unwrap();
+        m.raw.object_ids.materials = vec![(0, u32::MAX)];
+        for release in [Release::R2017, Release::R2020, Release::R2027] {
+            let options = WriteOptions::new()
+                .release(release)
+                .env(WriteEnv::new(1_700_000_000, 7));
+            let written = m.to_bytes(&options).unwrap();
+            let note = (written.notes.iter())
+                .find(|n| n.kind() == NoteKind::RenumberedPersistentId)
+                .unwrap_or_else(|| panic!("{release:?}: {:?}", written.notes));
+            assert_eq!(
+                note.subject(),
+                Some(Subject::Owner(OwnerId::Material(material))),
+                "{release:?}"
+            );
+            let back = RawModel::parse(&written.bytes).unwrap();
+            let id = back.object_ids.material(0);
+            assert!(id != 0 && id != u32::MAX, "{release:?}: {id}");
+        }
+        assert_eq!(m.raw.object_ids.material(0), u32::MAX);
     }
 
     /// Every list of ids is in [`ObjectIds::all`], which the greatest id

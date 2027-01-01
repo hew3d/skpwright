@@ -669,10 +669,15 @@ The rules every `add_` call and setter follows:
   `validate`; both SketchUps crash on such a file, so a checked write
   refuses it ("Check a model against SketchUp").
 - **Limits** are reported, not published: a model with no free
-  material or layer slot, or no free persistent id, returns
-  `ErrorKind::Limit`. A call refused for want of ids may have used
-  some. `add_section_plane` returns it when no section plane name is
-  left.
+  material or layer slot returns `ErrorKind::Limit`. `add_section_plane`
+  returns it when no section plane name is left.
+- **Persistent ids** of new entities count on from the greatest in the
+  model. `u32::MAX` is never handed out: when it would be next, a new
+  entity takes an id below the greatest that nothing holds, and which
+  one is not specified. A model that holds `u32::MAX` is written at
+  every release. At a release that stores ids, 2017 to 2027, what holds
+  it is written with another id and the write gives a
+  `NoteKind::RenumberedPersistentId` note; the model keeps its id.
 - **Nothing is validated beyond what each call states.** `add_face`
   accepts a loop that is not planar or crosses itself. Welding is by
   exact equality of the three coordinates. `Model::validate` reports

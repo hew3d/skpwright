@@ -2438,6 +2438,7 @@ impl ToJson for skpwright::NoteKind {
             skpwright::NoteKind::CarriedSectionIgnored => tagged("carried_section_ignored", []),
             skpwright::NoteKind::UnreadRecords => tagged("unread_records", []),
             skpwright::NoteKind::UnknownImageFormat => tagged("unknown_image_format", []),
+            skpwright::NoteKind::RenumberedPersistentId => tagged("renumbered_persistent_id", []),
             _ => tagged("unknown", []),
         }
     }
@@ -2701,6 +2702,10 @@ impl FromJson for skpwright::NoteKind {
             "unknown_image_format" => {
                 members(x, at, &["type"])?;
                 skpwright::NoteKind::UnknownImageFormat
+            }
+            "renumbered_persistent_id" => {
+                members(x, at, &["type"])?;
+                skpwright::NoteKind::RenumberedPersistentId
             }
             other => {
                 return Err(

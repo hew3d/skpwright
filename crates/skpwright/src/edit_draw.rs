@@ -604,10 +604,8 @@ impl Model {
         image_extension(&image)?;
         check_size(size)?;
         let run = self.run_of_container(within)?;
-        // Nothing fails for want of a slot or an id after the definition is
-        // made: four vertices, four edges, the face and the placement.
+        // Nothing fails for want of a slot after the definition is made.
         self.check_material_slot()?;
-        self.check_pids(10)?;
         let definition = self.push_definition("", DefinitionKind::Image)?;
         let name = self
             .definition(definition)
@@ -753,7 +751,6 @@ impl Model {
         if named && self.relationships(within).contains(&(a, b)) {
             return Ok(());
         }
-        self.check_pids(2)?;
         let pair = [self.anchor_pid(a, false)?, self.anchor_pid(b, false)?];
         let run = self.run_of_container(within)?;
         self.carry(|m| m.raw.geometry[run].relationships.push(pair));

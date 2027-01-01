@@ -15,6 +15,7 @@
 
 use crate::archive_build_features::style_constant;
 use crate::below::{Below, Start};
+use crate::ids::{held_pids, Gaps};
 use crate::{Capability, Feature, MaterialId, Note, NoteKind, OwnerId, StyleId, Subject};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -229,24 +230,39 @@ struct RunTable {
 }
 
 /// Persistent ids: an entity keeps the model's when it is nonzero and
-/// free, else it takes the next unused one.
-struct Pids {
-    /// Past `u32::MAX` when a write needed an id and none was left.
+/// free, else it takes the next unused one past the model's, or a gap once
+/// none is left below `u32::MAX`.
+struct Pids<'m> {
+    model: &'m RawModel,
     next: u64,
+    gaps: Gaps,
     used: HashSet<u32>,
-    /// The slots of the watermark records read that an id was written for.
-    records: HashMap<u32, HashSet<u32>>,
+    /// By the id of a watermark record read, the id written for it and the
+    /// slots of the records it was written for.
+    records: HashMap<u32, (u32, HashSet<u32>)>,
+    /// What each id of `u32::MAX` of a carried definition layer is written
+    /// with: its own and its color material's.
+    last_layer: [Option<u32>; 2],
     max: u32,
+    /// An id of `u32::MAX` was written as another.
+    replaced_last: bool,
 }
 
-impl Pids {
+impl Pids<'_> {
     fn fresh(&mut self) -> u32 {
         while u32::try_from(self.next).is_ok_and(|n| self.used.contains(&n)) {
             self.next += 1;
         }
-        // Past the last id the value is unusable; `finish` refuses the
-        // write.
-        let pid = self.next as u32;
+        let pid = match u32::try_from(self.next) {
+            Ok(next) if next < u32::MAX => next,
+            _ => {
+                let (model, used) = (self.model, &self.used);
+                let taken = |id: u32| used.contains(&id);
+                // None only with every id in use, which no model read can be.
+                let gap = self.gaps.take(|| held_pids(model), taken);
+                gap.unwrap_or_default()
+            }
+        };
         self.used.insert(pid);
         self.max = self.max.max(pid);
         pid
@@ -254,11 +270,13 @@ impl Pids {
     /// The model's id when it is nonzero and free, else a fresh one,
     /// reported to the census with `entity`, the entity it belongs to.
     fn keep(&mut self, pid: u32, entity: Option<crate::Owner>) -> u32 {
-        if pid != 0 && self.used.insert(pid) {
+        // `u32::MAX` is never written: no id can follow it.
+        if pid != 0 && pid != u32::MAX && self.used.insert(pid) {
             self.max = self.max.max(pid);
             pid
         } else {
             let fresh = self.fresh();
+            self.replaced_last |= pid == u32::MAX;
             crate::census::renumbered(pid, fresh as u64);
             crate::census::replaced(entity, pid, fresh as u64);
             fresh
@@ -266,9 +284,16 @@ impl Pids {
     }
     /// The id an object that is not an entity claims, when it is free,
     /// else 0, which is what a file holds for one without an id (R2.3).
+    /// The one that holds `u32::MAX` gets a fresh one.
     fn keep_object(&mut self, id: Claim) -> u32 {
         let pid = id.kept;
-        if pid != 0 && self.used.insert(pid) {
+        // The note is owed also where the keeper of the id is not written.
+        self.replaced_last |= id.held == u32::MAX;
+        if pid == u32::MAX {
+            let fresh = self.fresh();
+            crate::census::renumbered(pid, fresh as u64);
+            fresh
+        } else if pid != 0 && self.used.insert(pid) {
             self.max = self.max.max(pid);
             pid
         } else {
@@ -279,12 +304,12 @@ impl Pids {
     /// `slot`. Two records can store one id, and both keep it; a second
     /// object made of one record gets none.
     fn keep_record(&mut self, id: Claim, slot: u32) -> u32 {
-        if let Some(slots) = self.records.get_mut(&id.kept) {
-            return if slots.insert(slot) { id.kept } else { 0 };
+        if let Some((written, slots)) = self.records.get_mut(&id.kept) {
+            return if slots.insert(slot) { *written } else { 0 };
         }
         let pid = self.keep_object(id);
         if pid != 0 {
-            self.records.insert(pid, HashSet::from([slot]));
+            self.records.insert(id.kept, (pid, HashSet::from([slot])));
         }
         pid
     }
@@ -381,10 +406,13 @@ struct Builder<'m> {
     /// The release the file is written as.
     release: Release,
     next_id: u32,
-    pids: Pids,
+    pids: Pids<'m>,
     claims: Claims<'m>,
     seed: u64,
     notes: Vec<Note>,
+    /// The note of a model holding `u32::MAX`, given once the id is written
+    /// as another; `None` for a release that stores no ids.
+    renumbered: Option<Note>,
     /// Material slot → object id.
     material_of_slot: HashMap<u16, u32>,
     /// Layer slot → object id (the default layer has none).
@@ -3734,7 +3762,7 @@ impl<'m> Builder<'m> {
             layer: Some(std::sync::Arc::new(ours)),
             null_active: false,
         };
-        let layer = match self.opaque(OpaqueField::DefinitionLayer, index, || {
+        let mut layer = match self.opaque(OpaqueField::DefinitionLayer, index, || {
             OpaqueValue::Layer(Box::new(ours.clone()))
         }) {
             Some(OpaqueValue::Layer(l)) => {
@@ -3752,10 +3780,25 @@ impl<'m> Builder<'m> {
             }
             _ => ours,
         };
-        // The id is the list's own, which nothing else gives up for it; the
-        // next id to give out is past it all the same.
-        if let Some(l) = &layer.layer {
-            self.pids.max = self.pids.max.max(l.pre.pid);
+        // The ids are the list's own, which nothing else gives up for them;
+        // the next id to give out is past them all the same.
+        if let Some(l) = &mut layer.layer {
+            if l.pre.pid == u32::MAX || l.pid2 == u32::MAX {
+                let l = std::sync::Arc::make_mut(l);
+                let ids = [&mut l.pre.pid, &mut l.pid2];
+                for (at, pid) in ids.into_iter().enumerate() {
+                    if *pid == u32::MAX {
+                        // The same of every definition that names the record.
+                        let last = self.pids.last_layer.get(at).copied().flatten();
+                        *pid = last.unwrap_or_else(|| self.pids.fresh());
+                        if let Some(slot) = self.pids.last_layer.get_mut(at) {
+                            *slot = Some(*pid);
+                        }
+                        self.pids.replaced_last = true;
+                    }
+                }
+            }
+            self.pids.max = self.pids.max.max(l.pre.pid).max(l.pid2);
         }
         let active_layer = match &layer.layer {
             Some(_) if !layer.null_active => Ptr::Ref(layer_id),
@@ -3794,9 +3837,10 @@ impl<'m> Builder<'m> {
         let attrs = self.container(crate::Owner::Definition(index), Vec::new());
         let claim = self.claims.definition(index);
         let pid = match self.pids.keep_object(claim) {
-            // As read: another holder has the id too, and keeps it.
+            // As read: another holder has the id too, and keeps it. None is
+            // written with `u32::MAX`.
             0 => (self.carried.definition_id(index))
-                .filter(|&id| id == claim.held)
+                .filter(|&id| id == claim.held && id != u32::MAX)
                 .unwrap_or(0),
             kept => kept,
         };
@@ -5811,13 +5855,10 @@ impl<'m> Builder<'m> {
 
     /// The file and its notes, with the next persistent id to give out.
     fn finish(mut self, mut f: File17) -> Result<Built, Error> {
-        if self.pids.next > u64::from(u32::MAX) {
-            return Err(Error::invalid_input(format!(
-                "model cannot be written: no persistent id past {} is left",
-                u32::MAX
-            )));
-        }
         f.root[3] = self.pids.max.saturating_add(1);
+        let replaced = self.pids.replaced_last;
+        self.notes
+            .extend(self.renumbered.take().filter(|_| replaced));
         let release = self.release;
         if self.lost_dictionaries > 0 {
             self.notes.push(Note::counted(
@@ -6076,6 +6117,9 @@ pub(crate) fn from_model_within(
         )));
     }
     crate::archive_build::check_arrays(model)?;
+    let renumbered = (release.has_pids())
+        .then(|| crate::ids::renumbered_note(model))
+        .flatten();
     let (model, left_out) = crate::carried::loop_uses::without_open_loops(model)?;
     let model = &*model;
     // What the model carries, held to the model as it was handed over.
@@ -6112,13 +6156,18 @@ pub(crate) fn from_model_within(
         next_id: 0,
         claims: Claims::of(model, endless.values().flatten().map(|e| e.edge.pid)),
         pids: Pids {
+            model,
             next: u64::from(max_pid) + 1,
+            gaps: Gaps::default(),
             used: HashSet::new(),
             records: HashMap::new(),
+            last_layer: [None; 2],
             max: 0,
+            replaced_last: false,
         },
         seed: u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1,
         notes: Vec::new(),
+        renumbered,
         material_of_slot: HashMap::new(),
         layer_of_slot: HashMap::new(),
         layer_ids: Vec::new(),

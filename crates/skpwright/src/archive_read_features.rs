@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::archive_catalogue::SKIPPED;
 use crate::archive_read::{
-    charge_attributes, entity_id, pool, report_unknown, section, text, uint, Node, Rec,
+    charge_attributes, entity_id, id_too_wide, pool, report_unknown, section, text, uint, Node, Rec,
 };
 use crate::archive_settings::ids_checked;
 use crate::carried::Carried;
@@ -502,11 +502,19 @@ fn layer_features(
                 let id = Node::of(r).and_then(|n| entity_id(&n));
                 crate::ObjectIds::push(&mut object_ids.line_styles, at, id.unwrap_or(0));
             }
-            list.all(LINE_STYLE)
-                .filter_map(|r| entity_id(&Node::of(r).ok()?).ok())
-                .enumerate()
-                .map(|(i, id)| (id, i))
-                .collect()
+            // A style whose id is too wide to read is left out, and reported.
+            let mut ids = Vec::new();
+            for r in list.all(LINE_STYLE) {
+                let Ok(n) = Node::of(r) else { continue };
+                match entity_id(&n) {
+                    Ok(id) => ids.push(id),
+                    Err(_) if id_too_wide(&n) => {
+                        skipped(diags, "line style", r.record_at(), r.record_len());
+                    }
+                    Err(_) => {}
+                }
+            }
+            ids.into_iter().enumerate().map(|(i, id)| (id, i)).collect()
         })
         .unwrap_or_default();
     if let Some(list) = section(top, LAYER_SECTION, &[LAYER_LIST_WRAPPER, LAYER_LIST], diags) {

@@ -1717,7 +1717,7 @@ impl Model {
             Ok(py_shaped(__py, &__value.give(), &PLAIN)?)
         })
     }
-    #[doc = "Give every entity a persistent id of its own, and return how many ids changed. Of the entities that share an id, the one a written file resolves it to keeps it. Whatever was hidden, attached or related by an id stays so. A vertex shares an id only with another vertex. Nothing more changes once the greatest id is in use."]
+    #[doc = "Give every entity a persistent id of its own, and return how many ids changed. Of the entities that share an id, the one a written file resolves it to keeps it. Whatever was hidden, attached or related by an id stays so. A vertex shares an id only with another vertex."]
     #[pyo3(name = "make_persistent_ids_unique", signature = ())]
     fn call_make_persistent_ids_unique(__slf: &Bound<'_, Self>) -> PyResult<Py<PyAny>> {
         let __py = __slf.py();

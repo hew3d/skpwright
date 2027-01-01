@@ -2953,7 +2953,7 @@
      "number": 4
     },
     {
-     "doc": "A length or count exceeds what the format holds, or a read passed the work or memory limit of its `ReadOptions`, which the message names. A read so refused gives nothing partial. `Document::model` is a read and can be refused so. A call that is refused for want of persistent ids may have used some. A write is refused so where the file would repeat a value that many things share, such as a long name, past 256 MiB.",
+     "doc": "A length or count exceeds what the format holds, or a read passed the work or memory limit of its `ReadOptions`, which the message names. A read so refused gives nothing partial. `Document::model` is a read and can be refused so. A write is refused so where the file would repeat a value that many things share, such as a long name, past 256 MiB.",
      "form": "plain",
      "json": "limit",
      "name": "Limit",
@@ -7489,7 +7489,7 @@
     },
     "make_persistent_ids_unique": {
      "call": true,
-     "doc": "Give every entity a persistent id of its own, and return how many ids changed. Of the entities that share an id, the one a written file resolves it to keeps it. Whatever was hidden, attached or related by an id stays so. A vertex shares an id only with another vertex. Nothing more changes once the greatest id is in use.",
+     "doc": "Give every entity a persistent id of its own, and return how many ids changed. Of the entities that share an id, the one a written file resolves it to keeps it. Whatever was hidden, attached or related by an id stays so. A vertex shares an id only with another vertex.",
      "names": {
       "c": "skpwright_model_make_persistent_ids_unique",
       "js": "makePersistentIdsUnique",
@@ -9582,6 +9582,12 @@
      "form": "plain",
      "json": "unknown_image_format",
      "name": "UnknownImageFormat"
+    },
+    {
+     "doc": "What holds the persistent id `u32::MAX`, written with another id: no file is written with `u32::MAX`, since no id can follow it. The model keeps its id.",
+     "form": "plain",
+     "json": "renumbered_persistent_id",
+     "name": "RenumberedPersistentId"
     }
    ]
   },

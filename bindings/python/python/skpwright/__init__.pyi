@@ -351,7 +351,7 @@ class Model:
     def limits(self) -> ReadOptions:
         """The limits the model was read with; the default ones for a model made by `new`."""
     def make_persistent_ids_unique(self) -> int:
-        """Give every entity a persistent id of its own, and return how many ids changed. Of the entities that share an id, the one a written file resolves it to keeps it. Whatever was hidden, attached or related by an id stays so. A vertex shares an id only with another vertex. Nothing more changes once the greatest id is in use."""
+        """Give every entity a persistent id of its own, and return how many ids changed. Of the entities that share an id, the one a written file resolves it to keeps it. Whatever was hidden, attached or related by an id stays so. A vertex shares an id only with another vertex."""
     def material(self, id: str) -> Material | None:
         """The material of a handle."""
     def materials(self) -> list[Material]:

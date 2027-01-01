@@ -861,8 +861,7 @@ pub enum ErrorKind {
     /// work or memory limit of its [`ReadOptions`](crate::ReadOptions),
     /// which the message names. A read so refused gives nothing partial.
     /// [`Document::model`](crate::Document::model) is a read and can be
-    /// refused so. A call that is refused for want of persistent ids may
-    /// have used some. A write is refused so where the file would repeat a
+    /// refused so. A write is refused so where the file would repeat a
     /// value that many things share, such as a long name, past 256 MiB.
     Limit,
     /// The model cannot be written.

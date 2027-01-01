@@ -14,9 +14,10 @@
     )
 )]
 
+use crate::ids::Gaps;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use serde_json::{Map, Value as Json};
@@ -413,14 +414,14 @@ fn pid_of(x: Option<&Json>) -> u32 {
     n.and_then(|n| u32::try_from(n).ok()).unwrap_or(0)
 }
 
-/// The greatest persistent id the document gives anywhere but as the
-/// `persistent_id` of a labelled element, 0 for none: with those, the ids
-/// an `add_*` call counts.
-fn greatest_beside(root: &Map<String, Json>) -> u32 {
+/// The persistent ids the document gives anywhere but as the
+/// `persistent_id` of a labelled element: with those, the ids an `add_*`
+/// call counts.
+fn ids_beside(root: &Map<String, Json>) -> impl Iterator<Item = u32> + '_ {
     fn items(x: Option<&Json>) -> impl Iterator<Item = &Json> {
         x.and_then(Json::as_array).into_iter().flatten()
     }
-    let of = |key: &str| items(root.get(key));
+    let of = move |key: &str| items(root.get(key));
     let id = |x: &Json| pid_of(x.get("persistent_id"));
     let layers = of("layers").map(|x| pid_of(x.get("color_material_persistent_id")));
     let photos = of("scenes").filter_map(|x| x.get("match_photo")).map(id);
@@ -432,9 +433,11 @@ fn greatest_beside(root: &Map<String, Json>) -> u32 {
     let side = side.into_iter().flat_map(|side| {
         let lists = ID_LISTS.into_iter().flat_map(|key| items(side.get(key)));
         // A layer has two: its own and its color material's.
-        lists.filter_map(|pair| pair.get(1)).map(|x| {
-            let two = items(Some(x)).map(|x| pid_of(Some(x))).max();
-            two.unwrap_or_else(|| pid_of(Some(x)))
+        lists.filter_map(|pair| pair.get(1)).flat_map(|x| {
+            let two = x.as_array().map(Vec::as_slice);
+            two.unwrap_or(std::slice::from_ref(x))
+                .iter()
+                .map(|x| pid_of(Some(x)))
         })
     });
     layers
@@ -442,8 +445,30 @@ fn greatest_beside(root: &Map<String, Json>) -> u32 {
         .chain(marks.chain(results).map(id))
         .chain(vertices.map(|x| pid_of(Some(x))))
         .chain(side)
-        .max()
-        .unwrap_or(0)
+}
+
+/// The ids that references give as numbers, `{"raw": n}`, anywhere in the
+/// document. An entity that takes its id from the gaps is not given one,
+/// which the reference would then name. An id counted on from the greatest
+/// is not checked against them.
+fn raw_references(root: &Map<String, Json>) -> impl Iterator<Item = u32> + '_ {
+    let mut open: Vec<&Json> = root.values().collect();
+    std::iter::from_fn(move || {
+        while let Some(x) = open.pop() {
+            match x {
+                Json::Array(items) => open.extend(items),
+                Json::Object(map) => {
+                    open.extend(map.values());
+                    let id = pid_of(map.get("raw"));
+                    if id != 0 {
+                        return Some(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    })
 }
 
 /// The first pass: every label, where its element will be, and its
@@ -577,14 +602,33 @@ impl<'a> Labels<'a> {
     }
 
     /// Give each entity without an id the next one after the greatest of the
-    /// elements and `beside`, the greatest held by anything else.
-    fn mint(&mut self, beside: u32) -> Result<(), Error> {
+    /// elements and `beside`, the greatest held by anything else; once none
+    /// is left below `u32::MAX`, one that none of the elements and of
+    /// `others`, every id held by anything else, holds.
+    fn mint<I>(&mut self, beside: u32, others: impl FnOnce() -> I) -> Result<(), Error>
+    where
+        I: Iterator<Item = u32>,
+    {
         let mut next = self.greatest.max(beside);
+        let mut gaps = Gaps::default();
+        let mut others = Some(others);
+        let mut taken = HashSet::new();
         for label in std::mem::take(&mut self.unnumbered) {
-            next = (next.checked_add(1))
-                .ok_or_else(|| Error::limit("no persistent id is left".into()))?;
+            let id = match next.checked_add(1).filter(|&id| id < u32::MAX) {
+                Some(id) => {
+                    next = id;
+                    id
+                }
+                None => {
+                    if let Some(others) = others.take() {
+                        taken.extend(self.held.values().map(|x| x.1).chain(others()));
+                    }
+                    let gap = gaps.take(HashSet::new, |id| taken.contains(&id));
+                    gap.ok_or_else(|| Error::limit("no persistent id is left".into()))?
+                }
+            };
             if let Some(held) = self.held.get_mut(label) {
-                held.1 = next;
+                held.1 = id;
             }
         }
         Ok(())
@@ -1518,7 +1562,12 @@ pub(crate) fn load(text: &str, options: &ReadOptions) -> Result<Loaded, Error> {
         None => None,
     };
     let carried = section.as_ref().and_then(|s| s.as_ref().ok());
-    labels.mint(greatest_beside(root).max(carried.map_or(0, Held::greatest_pid)))?;
+    let beside = ids_beside(root).max().unwrap_or(0);
+    let beside = beside.max(carried.map_or(0, Held::greatest_pid));
+    labels.mint(beside, || {
+        (ids_beside(root).chain(raw_references(root)))
+            .chain(carried.into_iter().flat_map(Held::pids))
+    })?;
     let mut doc = Document {
         root,
         r: Reader {

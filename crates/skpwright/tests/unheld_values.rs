@@ -6,8 +6,8 @@ mod common;
 
 use skpwright::unstable::raw::{Material, RawModel};
 use skpwright::{
-    Capability, Container, DefinitionKind, Entities, Environment, ErrorKind, Model, Note, NoteKind,
-    OwnerId, Release, RenderingOptions, Subject, WriteEnv, WriteOptions,
+    Capability, Container, DefinitionKind, Diagnostic, Entities, Environment, Model, Note,
+    NoteKind, OwnerId, Release, RenderingOptions, Subject, WriteEnv, WriteOptions,
 };
 
 fn options(release: Release) -> WriteOptions {
@@ -317,13 +317,35 @@ fn holding_id(greatest: u32) -> Model {
     Model::from_raw(raw)
 }
 
+/// A model that holds the largest persistent id is written at every release.
+/// Where the file stores ids, the entity that holds it is written with
+/// another id and a note says so, and the file reads back with no skipped
+/// record; the model in memory keeps its id.
 #[test]
-fn a_model_with_no_persistent_id_left_is_refused() {
+fn a_model_holding_the_greatest_id_is_written() {
     let m = holding_id(u32::MAX);
-    for release in [Release::R2013, Release::R2017, Release::LATEST] {
-        match m.to_bytes(&options(release)) {
-            Ok(_) => panic!("{release:?}: written"),
-            Err(e) => assert_eq!(e.kind(), ErrorKind::InvalidModel, "{release:?}: {e}"),
+    for release in Release::ALL {
+        let (notes, read) = noted(&m, release, NoteKind::RenumberedPersistentId);
+        assert!(notes.len() <= 1, "{release:?}: {notes:?}");
+        let run = read
+            .geometry
+            .iter()
+            .find(|r| r.def_index.is_none())
+            .unwrap();
+        let pids: Vec<u32> = run.mesh.edges.iter().map(|e| e.pid).collect();
+        assert!(!pids.contains(&u32::MAX), "{release:?}: {pids:?}");
+        assert_ne!(pids[0], pids[1], "{release:?}: {pids:?}");
+        let skipped = |d: &Diagnostic| matches!(d, Diagnostic::Skipped { .. });
+        assert!(!read.diagnostics.iter().any(skipped), "{release:?}");
+        if release.has_pids() {
+            one(&notes, None, release);
+            let subject = notes[0].subject();
+            assert!(
+                matches!(subject, Some(Subject::Owner(_))),
+                "{release:?}: {subject:?}"
+            );
+        } else {
+            assert!(notes.is_empty(), "{release:?}: {notes:?}");
         }
     }
     // Room for the ids a write needs.

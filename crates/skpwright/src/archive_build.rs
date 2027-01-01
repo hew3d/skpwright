@@ -8,9 +8,11 @@
 //! Ids: an entity keeps its persistent id when the model has one and it
 //! is unused so far; everything else (materials, layers, fonts, styles,
 //! scenes, vertices, definition containers) is numbered after the
-//! highest persistent id. Scenes refer to entities by those ids, so the
+//! highest persistent id, or from the gaps below it once none is left
+//! under `u32::MAX`. Scenes refer to entities by those ids, so the
 //! model's `hidden_entities` and `active_section_planes` resolve.
 
+use crate::ids::{held_pids, Gaps};
 use crate::{CarriedFamily, Note, NoteKind, MAX_ARRAYS, MAX_NESTING};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -54,19 +56,33 @@ fn shadow_flags(casts: bool, receives: bool) -> u8 {
     (casts as u8) << 1 | (receives as u8) << 2
 }
 
-struct Ids {
+struct Ids<'m> {
+    model: &'m RawModel,
     next: u64,
     used: HashSet<u64>,
+    gaps: Gaps,
     /// An id read from the file, nonzero, was given up for a fresh one.
     renumbered: bool,
+    /// The one given up was `u32::MAX`.
+    replaced_last: bool,
 }
 
-impl Ids {
+impl Ids<'_> {
+    /// The next unused id past the model's, or a gap once none is left below
+    /// `u32::MAX`.
     fn fresh(&mut self) -> u64 {
         while self.used.contains(&self.next) {
             self.next += 1;
         }
-        let id = self.next;
+        let id = if self.next < u64::from(u32::MAX) {
+            self.next
+        } else {
+            let (model, used) = (self.model, &self.used);
+            let taken = |id: u32| used.contains(&u64::from(id));
+            // None only with every id in use, which no model read can be.
+            let gap = self.gaps.take(|| held_pids(model), taken);
+            u64::from(gap.unwrap_or_default())
+        };
         self.used.insert(id);
         id
     }
@@ -74,11 +90,13 @@ impl Ids {
     /// a fresh one.
     fn keep(&mut self, pid: u32) -> u64 {
         let id = pid as u64;
-        if id != 0 && self.used.insert(id) {
+        // `u32::MAX` is never written: no id can follow it.
+        if id != 0 && pid != u32::MAX && self.used.insert(id) {
             id
         } else {
             let fresh = self.fresh();
             self.renumbered |= pid != 0;
+            self.replaced_last |= pid == u32::MAX;
             crate::census::renumbered(pid, fresh);
             fresh
         }
@@ -86,6 +104,8 @@ impl Ids {
     /// As [`keep`](Self::keep), for an object that is not an entity: the
     /// id it claims, or a new one.
     fn keep_object(&mut self, id: Claim) -> u64 {
+        // The note is owed also where the keeper of the id is not written.
+        self.replaced_last |= id.held == u32::MAX;
         if id.kept == 0 {
             let fresh = self.fresh();
             self.renumbered |= id.held != 0;
@@ -3585,12 +3605,6 @@ pub(crate) fn validate(model: &RawModel) -> Result<(), Error> {
         .next()
         .and_then(|n| n.parse().ok())
         .unwrap_or(0);
-    if model.max_pid() == u32::MAX {
-        return bad(format!(
-            "a persistent id is {}, so no further id exists",
-            u32::MAX
-        ));
-    }
     for d in model.diagnostics.iter().filter(|_| release >= 17) {
         if let crate::Diagnostic::ContinuousFallback { stage, at, .. } = d {
             return bad(format!(
@@ -3791,6 +3805,7 @@ pub(crate) fn from_model_within(
     repeats: &Repeats,
 ) -> Result<ArchiveDocument, Error> {
     check_arrays(model)?;
+    let renumbered = crate::ids::renumbered_note(model);
     let (model, left_out) = crate::carried::loop_uses::without_open_loops(model)?;
     let model = &*model;
     // What the model carries, held to the model as it was handed over.
@@ -3870,6 +3885,7 @@ pub(crate) fn from_model_within(
         undecoded += carried.add_text_tails(model);
     }
     let mut placed = Placed::new();
+    let mut replaced_last = false;
     let doc = if let Some((kept, notes)) =
         crate::archive_build_features::strip_to_row(model, row, by_revision, &mut carried)
     {
@@ -3882,6 +3898,7 @@ pub(crate) fn from_model_within(
             &carried,
             &cut,
             &mut placed,
+            &mut replaced_last,
             repeats,
         )?;
         doc.notes.splice(0..0, notes);
@@ -3895,10 +3912,12 @@ pub(crate) fn from_model_within(
             &carried,
             &cut,
             &mut placed,
+            &mut replaced_last,
             repeats,
         )?
     };
     let mut doc = doc;
+    doc.notes.extend(renumbered.filter(|_| replaced_last));
     let held = &model_as_read.carried.values;
     let counts = [
         (
@@ -3961,10 +3980,21 @@ fn build(
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
     placed: &mut Placed,
+    replaced_last: &mut bool,
     repeats: &Repeats,
 ) -> Result<ArchiveDocument, Error> {
     let (doc, dropped) = archive_xml::counting(|| {
-        build_document(model, snaps, row, unlisted, carried, cut, placed, repeats)
+        build_document(
+            model,
+            snaps,
+            row,
+            unlisted,
+            carried,
+            cut,
+            placed,
+            replaced_last,
+            repeats,
+        )
     });
     let mut doc = doc?;
     if dropped > 0 {
@@ -3987,20 +4017,25 @@ fn build_document(
     carried: &Carried,
     cut: &HashMap<crate::Owner, crate::Cut>,
     placed: &mut Placed,
+    replaced_last: &mut bool,
     repeats: &Repeats,
 ) -> Result<ArchiveDocument, Error> {
     let version = unlisted.map_or_else(|| row.version(), str::to_string);
     let mut doc = ArchiveDocument::blank(&version, crate::Revision(row.revision));
     let mut seed: u64 = u32::from_le_bytes(crate::env::random_bytes()) as u64 | 1;
 
-    // Ids start past every persistent id the model carries. An id an
+    // Ids start past every persistent id the model carries, and come from
+    // its gaps when none is left there. An id an
     // entity holds is the entity's: a material, layer, style or scene
     // that holds it too gets a fresh one.
     let max_pid = model.max_pid();
     let mut ids = Ids {
+        model,
         next: max_pid as u64 + 1,
         used: HashSet::new(),
+        gaps: Gaps::default(),
         renumbered: false,
+        replaced_last: false,
     };
     let claims = Claims::of(model, std::iter::empty());
     let (run_of_map, def_of_map) = map_indexes(model);
@@ -5872,7 +5907,17 @@ fn build_document(
             None => Record::kids(0x0218, vec![Record::empty(0x7E90)]),
         });
     }
-    let last = ids.fresh();
+    // The next id to give out: the one after those given, or, where that is
+    // not below `u32::MAX`, the one after the greatest written.
+    let last = if ids.next < u64::from(u32::MAX - 1) {
+        ids.fresh()
+    } else {
+        // Neither is written: `next_id` only holds the record's place, and
+        // the model's own container has no id.
+        ids.used.remove(&next_id);
+        ids.used.remove(&root_id);
+        ids.used.iter().max().map_or(1, |&greatest| greatest + 1)
+    };
     if let Some(r) = top.path_mut(&[0x01F5, 0x03E8, 0x03E9]) {
         *r = Record::narrow(0x03E9, last);
     }
@@ -5917,6 +5962,7 @@ fn build_document(
     let temp: String = guid.iter().map(|b| format!("{b:02x}")).collect();
     // The file-level records the catalogue does not hold (design D8) are
     // left out where an id they might name was given anew.
+    *replaced_last = ids.replaced_last;
     let renumbered = ids.renumbered || carried.unrecognized.renewed();
     let mut meta = archive_xml::meta_dat(
         &guid,

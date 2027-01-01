@@ -118,6 +118,7 @@ impl Document {
         let found = crate::validate::gate(model, options)?;
         let mut built = crate::write::document_from_model(model.as_raw(), options)?;
         built.late_notes = found;
+        built.renumbered = model.last_id_subject();
         let version = match &built.inner {
             Inner::Stream(d) => crate::header_info(&d.write())
                 .map(|(v, _)| v)

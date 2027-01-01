@@ -3,7 +3,9 @@
 //! options, which `Model::to_bytes` and the stable `Document::from_model`
 //! both go through.
 
-use crate::{Build, Capability, Container, Error, Note, NoteKind, RawModel, Release, WriteEnv};
+use crate::{
+    Build, Capability, Container, Error, Note, NoteKind, RawModel, Release, Subject, WriteEnv,
+};
 
 /// What a write takes: the release to write and, optionally, the save
 /// time and seed.
@@ -94,6 +96,9 @@ pub(crate) struct Built {
     /// The env the document was built under; `None` for one that was
     /// opened from bytes.
     env: Option<WriteEnv>,
+    /// The caller's handle for the subject of a note of a renumbered id,
+    /// which after an edit is not the one a writer works out.
+    pub(crate) renumbered: Option<Subject>,
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +126,7 @@ pub(crate) fn document_from_model(
             extra_notes: Vec::new(),
             late_notes: Vec::new(),
             env: Some(env),
+            renumbered: None,
         });
     }
     let doc = crate::stream_doc::StreamDocument::from_model_with(model, release, env)?;
@@ -145,6 +151,7 @@ pub(crate) fn document_from_model(
         extra_notes,
         late_notes: Vec::new(),
         env: Some(env),
+        renumbered: None,
     })
 }
 
@@ -195,6 +202,7 @@ impl Built {
             extra_notes: Vec::new(),
             late_notes: Vec::new(),
             env: None,
+            renumbered: None,
         }
     }
 
@@ -215,11 +223,16 @@ impl Built {
             Inner::Stream(d) => d.notes(),
             Inner::Archive(d) => d.notes(),
         };
-        self.extra_notes
+        let mut notes: Vec<Note> = self
+            .extra_notes
             .iter()
             .chain(inner)
             .chain(self.late_notes.iter())
             .cloned()
-            .collect()
+            .collect();
+        if let Some(subject) = self.renumbered {
+            crate::ids::name_renumbered(&mut notes, subject);
+        }
+        notes
     }
 }

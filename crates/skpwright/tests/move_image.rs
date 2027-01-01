@@ -537,9 +537,11 @@ fn a_vertex_with_the_images_id_does_not_change_it() {
     assert_eq!(m.image(id).unwrap().persistent_id(), pid);
 }
 
-/// A move that no persistent id is left for changes nothing.
+/// A move with the greatest persistent id held takes a free id below it. The
+/// destination definition holds a guide with the image's id, so the move
+/// gives the image a new id, which removes that one repeat and adds none.
 #[test]
-fn a_move_with_no_id_left_leaves_the_model() {
+fn a_move_with_the_greatest_id_held_keeps_the_image() {
     let Setup { mut m, .. } = setup();
     let empty = m.add_definition("E", DefinitionKind::Component).unwrap();
     let run = run_of(&m, Entities::Definition(empty)).unwrap();
@@ -562,7 +564,16 @@ fn a_move_with_no_id_left_leaves_the_model() {
         .definitions()
         .find(|&d| m.definition(d).unwrap().name() == "E")
         .unwrap();
-    refused(&mut m, id, Entities::Definition(empty), ErrorKind::Limit);
+    let repeats = m.clone().make_persistent_ids_unique();
+    m.move_image(id, Entities::Definition(empty)).unwrap();
+    coherent(&m);
+    assert_ne!(m.image(id).unwrap().persistent_id(), u32::MAX);
+    assert_ne!(m.image(id).unwrap().persistent_id(), IMAGE_PID);
+    assert_eq!(m.images(Entities::Definition(empty)).count(), 1);
+    assert_eq!(m.images(Entities::Root).count(), 0);
+    let held = m.as_raw().geometry.iter().flat_map(|r| &r.mesh.faces);
+    assert!(held.clone().any(|f| f.pid == u32::MAX));
+    assert_eq!(m.clone().make_persistent_ids_unique() + 1, repeats);
 }
 
 /// Dictionaries owned by an image past the end of a list are about no image,

@@ -176,6 +176,7 @@ pub(crate) const SKIPPED_CLASSES: &[(&str, bool)] = &[
     ("layer folders nested too deep", false),
     ("layer folders and their dictionaries past * places", false),
     ("layer line style", false),
+    ("line style", false),
     ("page environment", false),
     ("page environment flags", false),
     (
@@ -623,6 +624,7 @@ mod tests {
         ("layer folders nested too deep", false),
         ("layer folders and their dictionaries past * places", false),
         ("layer line style", false),
+        ("line style", false),
         ("page environment", false),
         ("page environment flags", false),
         (

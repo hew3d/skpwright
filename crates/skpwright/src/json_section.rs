@@ -153,8 +153,13 @@ pub(crate) struct Held {
 impl Held {
     /// The greatest persistent id among the values, 0 for none.
     pub(crate) fn greatest_pid(&self) -> u32 {
-        let edges = self.carried.endless_edges();
-        edges.map(|e| e.pid).max().unwrap_or(0)
+        self.pids().max().unwrap_or(0)
+    }
+
+    /// The persistent ids among the values.
+    pub(crate) fn pids(&self) -> impl Iterator<Item = u32> + '_ {
+        let edges = self.carried.endless_edges().map(|e| e.pid);
+        edges.chain(self.carried.definition_layer_ids())
     }
 
     /// Put the values into `raw`, the model of the document they were read

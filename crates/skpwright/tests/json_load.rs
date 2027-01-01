@@ -736,3 +736,35 @@ fn the_active_section_plane_is_named_beside_an_entity_with_its_id() {
     );
     assert_eq!(load(&json).to_json(), json);
 }
+
+/// Entities without an id are numbered from the gaps once none is left below
+/// `u32::MAX`, past every id the document holds.
+#[test]
+fn entities_are_numbered_from_the_gaps_at_the_top() {
+    for top in [u32::MAX - 2, u32::MAX - 1, u32::MAX] {
+        let json = load(&doc(&format!(
+            r#""geometry":[{{"within":"root","vertices":[
+                {{"id":"v","point":[0,0,0],"persistent_id":{top}}},
+                {{"id":"w","point":[1,0,0],"persistent_id":1}},
+                {{"id":"x","point":[0,1,0]}},{{"id":"y","point":[1,1,0]}}],
+               "edges":[{{"id":"e","ends":["x","y"]}}]}}]"#
+        )))
+        .to_json();
+        let ids: Vec<u32> = json
+            .split(r#""persistent_id":"#)
+            .skip(1)
+            .filter_map(|s| s.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
+            .filter(|&id| id != 0)
+            .collect();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "{top}: {ids:?}");
+        assert_eq!(
+            ids.iter().filter(|&&id| id == u32::MAX).count(),
+            usize::from(top == u32::MAX),
+            "{top}: {ids:?}"
+        );
+        assert!(ids.contains(&2), "{top}: {ids:?}");
+    }
+}

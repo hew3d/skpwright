@@ -4,8 +4,8 @@
 
 use skpwright::unstable::raw::RawModel;
 use skpwright::{
-    Anchor, DefinitionKind, EdgeId, Entities, EntityId, InstanceId, Model, Release, TextData,
-    Transform, WriteEnv, WriteOptions,
+    Anchor, DefinitionKind, Diagnostic, EdgeId, Entities, EntityId, InstanceId, Model, Release,
+    TextData, Transform, WriteEnv, WriteOptions,
 };
 
 const RELEASES: [Release; 4] = [
@@ -242,13 +242,11 @@ fn an_anchor_on_a_guide_of_its_own_container_has_no_path() {
     }
 }
 
-/// A model whose greatest persistent id is one below `u32::MAX` passes the
-/// check on write. Writing it ends, and no two edges or vertices get one id
-/// and none gets 0; or it is refused. A build without overflow checks, the
-/// release profile among them, wraps instead of stopping, so this one fails
-/// only in a build with them.
+/// A model whose greatest persistent id is one below `u32::MAX` is written at
+/// every release, with no skipped record on the way back, and no two edges or
+/// vertices get one id and none gets 0.
 #[test]
-fn a_greatest_id_just_below_the_last_does_not_run_out_of_ids() {
+fn a_greatest_id_just_below_the_last_is_written_at_every_release() {
     let mut m = Model::new();
     edge(&mut m, Entities::Root, 0.0);
     edge(&mut m, Entities::Root, 5.0);
@@ -259,10 +257,12 @@ fn a_greatest_id_just_below_the_last_does_not_run_out_of_ids() {
         let options = WriteOptions::new()
             .release(release)
             .env(WriteEnv::new(1_700_000_000, 7));
-        let Ok(written) = m.to_bytes(&options) else {
-            continue;
-        };
+        let written = m
+            .to_bytes(&options)
+            .unwrap_or_else(|e| panic!("{release:?}: {e}"));
         let read = RawModel::parse(&written.bytes).unwrap();
+        let skipped = |d: &Diagnostic| matches!(d, Diagnostic::Skipped { .. });
+        assert!(!read.diagnostics.iter().any(skipped), "{release:?}");
         let mesh = &read.geometry[0].mesh;
         let mut pids: Vec<u32> = mesh.vertex_pids.clone();
         pids.extend(mesh.edges.iter().map(|e| e.pid));
